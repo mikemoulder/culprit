@@ -67,6 +67,7 @@ export function useInvestigation(id: string | null, replay = false) {
     const timers: number[] = [];
     const src = new EventSource(`/api/investigations/${id}/stream`);
     const t0 = performance.now();
+    let lastAt = 0;
     src.addEventListener('meta', (m) => {
       const meta = JSON.parse((m as MessageEvent).data) as Summary;
       dispatch({ type: 'meta', meta: replay ? { ...meta, status: 'running', startedAt: new Date().toISOString() } : meta });
@@ -74,6 +75,7 @@ export function useInvestigation(id: string | null, replay = false) {
     src.addEventListener('event', (m) => {
       const e = JSON.parse((m as MessageEvent).data) as Stamped;
       if (!replay) return dispatch({ type: 'event', e });
+      lastAt = Math.max(lastAt, e.at);
       const delay = Math.max(0, e.at - (performance.now() - t0));
       timers.push(window.setTimeout(() => dispatch({ type: 'event', e }), delay));
     });
@@ -81,8 +83,9 @@ export function useInvestigation(id: string | null, replay = false) {
       const { status, error } = JSON.parse((m as MessageEvent).data);
       src.close();
       if (!replay) return dispatch({ type: 'end', status, error });
-      // Close the replay after the last scheduled event.
-      timers.push(window.setTimeout(() => dispatch({ type: 'end', status, error }), 0));
+      // End the replay only after its last event has played.
+      const delay = Math.max(0, lastAt - (performance.now() - t0)) + 50;
+      timers.push(window.setTimeout(() => dispatch({ type: 'end', status, error }), delay));
     });
     return () => { src.close(); timers.forEach(clearTimeout); };
   }, [id, replay]);

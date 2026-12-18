@@ -12,14 +12,18 @@
     "node": ">=22"
   },
   "scripts": {
-    "typecheck": "tsc -b packages/investigator",
-    "demo:seed": "node scripts/seed-demo.mjs",
-    "demo:incident": "node scripts/incident.mjs",
-    "investigate": "npm run -w @culprit/investigator investigate --",
+    "setup": "npm install && npm run board:build",
+    "demo:seed": "node scripts/demo.mjs seed",
+    "demo:incident": "node scripts/demo.mjs incident",
+    "demo:reset": "node scripts/demo.mjs reset",
+    "investigate": "tsx packages/investigator/src/cli.ts",
     "server": "npm run -w @culprit/server start",
     "board:dev": "npm run -w @culprit/board dev",
     "board:build": "npm run -w @culprit/board build",
-    "start": "npm run board:build && npm run server"
+    "start": "npm run board:build && npm run server",
+    "typecheck": "tsc -p packages/investigator && tsc -p packages/server && tsc -p apps/board",
+    "test": "node --import tsx --test packages/investigator/src/*.test.ts && npm --prefix demo/shop test",
+    "reliability": "bash scripts/reliability.sh"
   },
   "license": "MIT",
   "devDependencies": {
