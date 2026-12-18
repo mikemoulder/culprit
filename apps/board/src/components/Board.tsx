@@ -1,12 +1,12 @@
 import {
   Check, X, GitCommitHorizontal, Rocket, Siren, TriangleAlert, Activity, FlaskConical, Minus, Plus,
-  Copy, Download, ScanSearch, Fingerprint, Network, Zap, ArrowLeft, CircleDot,
+  Copy, Download, ScanSearch, Fingerprint, Network, Zap, ArrowLeft, CircleDot, GitPullRequestArrow, LoaderCircle, ExternalLink,
 } from 'lucide-react';
 import { useState } from 'react';
 import { CodeBlock, DiffBlock } from './Code';
 import { portrait, initials } from '../people';
 import { STEPS, useNow, type BoardState } from '../useInvestigation';
-import type { Hypothesis, TestRun, TimelineItem } from '../types';
+import type { Hypothesis, Summary, TestRun, TimelineItem } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
 
@@ -58,8 +58,22 @@ const RUNNING_TEXT: Record<string, string> = {
   fix: 'Running a candidate fix against the repro test and the full suite',
   report: 'Writing the root cause',
 };
-function Band({ s }: { s: BoardState }) {
+function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
   const [copied, setCopied] = useState(false);
+  const [pr, setPr] = useState<{ busy: boolean; url?: string; number?: number; error?: string }>({ busy: false });
+  const prUrl = pr.url ?? summary?.pr?.url;
+  const prNumber = pr.number ?? summary?.pr?.number;
+  const openPr = async () => {
+    setPr({ busy: true });
+    try {
+      const res = await fetch(`/api/investigations/${r!.alertId}/pr`, { method: 'POST' });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error ?? `Server replied ${res.status}`);
+      setPr({ busy: false, url: body.url, number: body.number });
+    } catch (e) {
+      setPr({ busy: false, error: (e as Error).message });
+    }
+  };
   const r = s.report;
   if (!r) {
     const current = [...STEPS].reverse().find((st) => s.steps[st.id]) ?? STEPS[0];
@@ -117,11 +131,22 @@ function Band({ s }: { s: BoardState }) {
           </h1>
           <p className="verdict-cause">{r.rootCause}</p>
         </div>
-        <div className="verdict-actions">
-          <button className="btn lg" onClick={download}><Download {...ICON} /> Report</button>
-          <button className="btn lg primary" onClick={copyPatch} disabled={!r.fix?.verified}>
-            {copied ? <><Check {...ICON} /> Patch copied</> : <><Copy {...ICON} /> Copy verified patch</>}
-          </button>
+        <div className="verdict-side">
+          <div className="verdict-actions">
+            <button className="btn lg" onClick={download} aria-label="Download report"><Download {...ICON} /></button>
+            <button className="btn lg" onClick={copyPatch} disabled={!r.fix?.verified}>
+              {copied ? <><Check {...ICON} /> Copied</> : <><Copy {...ICON} /> Copy patch</>}
+            </button>
+            {prUrl ? (
+              <a className="btn lg primary" href={prUrl} target="_blank" rel="noreferrer"><GitPullRequestArrow {...ICON} /> View PR #{prNumber} <ExternalLink size={12} strokeWidth={1.5} /></a>
+            ) : (
+              <button className="btn lg primary" onClick={openPr} disabled={!r.fix?.verified || pr.busy || Boolean(summary?.prBlocker)} title={summary?.prBlocker ?? undefined}>
+                {pr.busy ? <><LoaderCircle {...ICON} className="spin" /> Opening PR</> : <><GitPullRequestArrow {...ICON} /> Open fix PR</>}
+              </button>
+            )}
+          </div>
+          {(pr.error || (summary?.prBlocker && r.fix?.verified)) && <p className="verdict-note">{pr.error ?? summary?.prBlocker}</p>}
+          {prUrl && <p className="verdict-note">Branch pushed to {summary?.github}. Nothing is merged until you review it.</p>}
         </div>
       </div>
     </section>
@@ -303,11 +328,11 @@ function Skeleton({ rows }: { rows: number }) {
   return <div aria-hidden>{Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton" style={{ width: `${90 - ((i * 17) % 40)}%` }} />)}</div>;
 }
 
-export function Board({ s, onBack }: { s: BoardState; onBack: () => void }) {
+export function Board({ s, summary, onBack }: { s: BoardState; summary?: Summary; onBack: () => void }) {
   return (
     <div className="app">
       <Topbar s={s} onBack={onBack} />
-      <Band s={s} />
+      <Band s={s} summary={summary} />
       <main className="main">
         <Timeline s={s} />
         <Hypotheses s={s} />

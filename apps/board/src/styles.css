@@ -249,3 +249,7 @@ button { font: inherit; color: inherit; }
 .scenario-title { font-size: var(--fs-body); font-weight: 500; color: var(--ink); }
 .scenario-note { font-size: var(--fs-small); color: var(--ink-3); line-height: 1.4; }
 .lobby p.lede { margin-bottom: var(--s6); }
+
+.verdict-side { display: grid; gap: 8px; justify-items: end; align-self: start; max-width: 360px; }
+.verdict-note { margin: 0; font-size: var(--fs-small); color: var(--ink-3); text-align: right; line-height: 1.4; }
+a.btn { text-decoration: none; }

@@ -10,4 +10,7 @@ export interface Summary {
   confidence?: 'high' | 'medium' | 'low';
   guilty?: string;
   durationMs?: number;
+  github?: string | null;
+  pr?: { url: string; number: number; branch: string; created: boolean } | null;
+  prBlocker?: string | null;
 }

@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { investigate, type Alert, type InvestigationEvent, type Report } from '@culprit/investigator';
+import { investigate, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
@@ -28,6 +28,7 @@ interface Investigation {
   events: (InvestigationEvent & { at: number })[];
   report?: Report;
   error?: string;
+  pr?: PrResult;
 }
 
 const investigations = new Map<string, Investigation>();
@@ -45,10 +46,17 @@ for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
 
 const persist = (inv: Investigation) => writeFileSync(join(DATA, `${inv.id}.json`), JSON.stringify(inv));
 const sse = (res: ServerResponse, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-const summary = (i: Investigation) => ({
-  id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status,
-  confidence: i.report?.confidence, guilty: i.report?.guiltySha?.slice(0, 7), durationMs: i.report?.durationMs,
-});
+const summary = (i: Investigation) => {
+  const gh = githubRemote(i.alert.repo);
+  return {
+    id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status,
+    confidence: i.report?.confidence, guilty: i.report?.guiltySha?.slice(0, 7), durationMs: i.report?.durationMs,
+    github: gh ? `${gh.owner}/${gh.name}` : null,
+    pr: i.pr ?? null,
+    prBlocker: i.report ? prBlocker(i.alert.repo, i.report) : null,
+  };
+};
+const prInFlight = new Map<string, Promise<PrResult>>();
 
 function startInvestigation(alert: Alert): Investigation {
   const existing = investigations.get(alert.id);
@@ -128,6 +136,27 @@ const server = createServer(async (req, res) => {
       set.add(res); watchers.set(inv.id, set);
       req.on('close', () => set.delete(res));
       return;
+    }
+    const pm = path.match(/^\/api\/investigations\/([\w-]+)\/pr$/);
+    if (req.method === 'POST' && pm) {
+      const inv = investigations.get(pm[1]);
+      if (!inv) return json(res, 404, { error: 'not found' });
+      if (inv.pr) return json(res, 200, inv.pr);
+      const blocker = prBlocker(inv.alert.repo, inv.report);
+      if (blocker) return json(res, 409, { error: blocker });
+      // One PR per investigation, even if the button is clicked twice.
+      const job = prInFlight.get(inv.id) ?? openFixPr(inv.alert.repo, inv.report!, join(ROOT, '.culprit/work'));
+      prInFlight.set(inv.id, job);
+      try {
+        inv.pr = await job;
+        persist(inv);
+        for (const r of lobby) sse(r, 'investigation', summary(inv));
+        return json(res, inv.pr.created ? 201 : 200, inv.pr);
+      } catch (err) {
+        return json(res, 502, { error: (err as Error).message });
+      } finally {
+        prInFlight.delete(inv.id);
+      }
     }
     if (req.method === 'POST' && path === '/api/demo/incident') {
       if (demoRunning) return json(res, 409, { error: 'a demo incident is already running' });

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { Llm, extractCode } from './llm.js';
+import { Llm, extractCode, hedged } from './llm.js';
 import { Sandbox, isBrokenTest, summarizeRun } from './sandbox.js';
 import { commitsBetween, fileAt, git, groupErrors, parentOf, readDeploys, readLogs, releaseStats } from './sources.js';
 import type { Alert, Commit, Deploy, Emit, ErrorSignature, Evidence, Hypothesis, HypothesisKind, Report, TestRun, TimelineItem } from './types.js';
@@ -11,6 +11,9 @@ export interface InvestigateOptions {
   maxFixAttempts?: number;
   keepSandboxes?: boolean;
 }
+
+/** When to start a parallel second attempt, per step (normal latency is well under these). */
+const HEDGE_MS = { hypotheses: 9_000, repro: 15_000, fix: 15_000 };
 
 const SOURCE_FILE = /\.(m?js|ts|json)$/;
 const CONFIG_FILE = /(^|\/)(config|settings)[^/]*\.(m?js|ts|json|ya?ml)$|(^|\/)\.env/;
@@ -141,6 +144,7 @@ export async function investigate(alert: Alert, emit: Emit, opts: InvestigateOpt
       guiltyAuthor: suspect?.author.replace(/ <.*>/, ''),
       parentSha: suspect ? parentOf(repo, suspect.sha) ?? undefined : undefined,
       service: alert.service,
+      deploySha: ctx.badDeploy.sha,
       confidence,
       confidenceReason: reason,
       reproTest: repro,
@@ -201,8 +205,10 @@ const KINDS: HypothesisKind[] = ['code_change', 'config_change', 'dependency_cha
 
 async function proposeHypotheses(llm: Llm, alert: Alert, ctx: Context, sig: ErrorSignature): Promise<Hypothesis[]> {
   const commits = ctx.candidates.map((c) => `- ${c.shortSha} "${c.subject}" by ${c.author.replace(/ <.*>/, '')}; files: ${c.files.join(', ')}`).join('\n');
-  const reply = await llm.json<{ hypotheses: { kind: string; title: string; rationale: string; suspectSha?: string }[] }>({
-    purpose: 'propose hypotheses',
+  type Proposed = { hypotheses: { kind: string; title: string; rationale: string; suspectSha?: string }[] };
+  const reply = (await hedged((signal, lane) => llm.json<Proposed>({
+    signal,
+    purpose: lane === 1 ? 'propose hypotheses' : 'propose hypotheses (hedge)',
     maxTokens: 4000,
     system: 'You are a senior site reliability engineer triaging a production incident. Be concrete and skeptical. Reply with JSON only.',
     user: `Alert: ${alert.title} (${alert.signal.route}, error rate ${alert.signal.errorRate})
@@ -218,7 +224,7 @@ ${commits || '(none)'}
 
 List 3 to 5 competing hypotheses for the root cause, most likely first. Include at least one that is NOT a code change.
 JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|traffic_or_data|infrastructure","title":"short","rationale":"one sentence citing the evidence","suspectSha":"short sha, only for code_change"}]}`,
-  });
+  }), HEDGE_MS.hypotheses)) ?? { hypotheses: [] };
   const hyps: Hypothesis[] = [];
   for (const h of reply.hypotheses ?? []) {
     const kind = (KINDS.includes(h.kind as HypothesisKind) ? h.kind : 'infrastructure') as HypothesisKind;
@@ -345,15 +351,40 @@ async function reproduce(llm: Llm, sandbox: Sandbox, repo: string, t: ReproTarge
   const budget = Math.floor(9000 / t.commits.length);
   const diffs = t.commits.map((c) => `Commit ${c.shortSha}: ${c.subject}\n${c.body}\n${c.diff.slice(0, budget)}`).join('\n\n');
 
-  const badDir = sandbox.checkout(t.bad, 'bad');
-  const goodDir = sandbox.checkout(t.good, 'good');
   let feedback = '';
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const reply = await llm.chat({
-      purpose: `write repro test (attempt ${attempt})`,
-      maxTokens: 8000,
-      system: 'You write minimal, deterministic regression tests that reproduce production failures. You test observable behavior through the real code path, never by re-implementing the code under test.',
-      user: `Production error (${sig.count}x since deploy):
+  for (let round = 1; round <= maxAttempts; round++) {
+    const prompt = buildPrompt(feedback);
+    const result = await hedged(async (signal, lane) => {
+      const reply = await llm.chat({
+        signal,
+        purpose: `write repro test (attempt ${round}${lane === 2 ? ', hedge' : ''})`,
+        maxTokens: 8000,
+        temperature: lane === 1 ? 0.2 : 0.5,
+        system: 'You write minimal, deterministic regression tests that reproduce production failures. You test observable behavior through the real code path, never by re-implementing the code under test.',
+        user: prompt,
+      });
+      if (signal.aborted) return null;
+      const code = extractCode(reply);
+      if (!code) { feedback = '\nYour previous reply had no ```js code block.'; return null; }
+      const [onBad, onGood] = await Promise.all([
+        sandbox.runTestFile(sandbox.checkout(t.bad, `bad${lane}`), path, t.badLabel, t.bad, code),
+        sandbox.runTestFile(sandbox.checkout(t.good, `good${lane}`), path, t.goodLabel, t.good, code),
+      ]);
+      if (signal.aborted) return null;
+      emit({ type: 'test_run', run: onBad });
+      emit({ type: 'test_run', run: onGood });
+      const broken = isBrokenTest(onBad) ?? isBrokenTest(onGood);
+      if (broken) { feedback = `\nYour previous test was invalid: ${broken}.\nOutput:\n${summarizeRun(onBad, 1500)}`; return null; }
+      if (onBad.passed) { feedback = `\nYour previous test PASSED on ${bad7}, so it does not reproduce the failure. Target the exact property the production error is about.`; return null; }
+      if (!onGood.passed) { feedback = `\nYour previous test also FAILED on ${good7}, so it tests something else. Output there:\n${summarizeRun(onGood, 1500)}`; return null; }
+      return { path, code, failsOnGuilty: true, passesOnParent: true };
+    }, HEDGE_MS.repro);
+    if (result) return result;
+  }
+  return undefined;
+
+  function buildPrompt(fb: string) {
+    return `Production error (${sig.count}x since deploy):
 ${sig.name}${sig.code ? ` [${sig.code}]` : ''}: ${sig.message}
 ${sig.sampleStack.split('\n').slice(0, 8).join('\n')}
 
@@ -370,26 +401,9 @@ Requirements:
 - Exercise the real code path that failed in production. Do not stub or mock the component that raised the error.
 - Use realistic inputs like the production traffic that failed (the error message and stack show what was sent). Keep it short: 1 to 3 test cases.
 - Assert the property that production depends on, stated in the test name.
-${feedback}
-Reply with one sentence describing what the test checks, then the file in a single \`\`\`js code block.`,
-    });
-    const code = extractCode(reply);
-    if (!code) { feedback = '\nYour previous reply had no ```js code block.'; continue; }
-
-    const [onBad, onGood] = await Promise.all([
-      sandbox.runTestFile(badDir, path, t.badLabel, t.bad, code),
-      sandbox.runTestFile(goodDir, path, t.goodLabel, t.good, code),
-    ]);
-    emit({ type: 'test_run', run: onBad });
-    emit({ type: 'test_run', run: onGood });
-
-    const broken = isBrokenTest(onBad) ?? isBrokenTest(onGood);
-    if (broken) { feedback = `\nYour previous test was invalid: ${broken}.\nOutput:\n${summarizeRun(onBad, 1500)}`; continue; }
-    if (onBad.passed) { feedback = `\nYour previous test PASSED on ${bad7}, so it does not reproduce the failure. Target the exact property the production error is about.`; continue; }
-    if (!onGood.passed) { feedback = `\nYour previous test also FAILED on ${good7}, so it tests something else. Output there:\n${summarizeRun(onGood, 1500)}`; continue; }
-    return { path, code, failsOnGuilty: true, passesOnParent: true };
+${fb}
+Reply with one sentence describing what the test checks, then the file in a single \`\`\`js code block.`;
   }
-  return undefined;
 }
 
 /** Binary search over the deploy's commits (oldest first) for the first one where the repro test fails. */
@@ -418,17 +432,12 @@ async function proposeFix(llm: Llm, sandbox: Sandbox, repo: string, headSha: str
   const current = sourceContext(repo, headSha, editable);
   let feedback = '';
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const dir = sandbox.checkout(headSha, `fix${attempt}`);
-    const reply = await llm.chat({
-      purpose: `write fix (attempt ${attempt})`,
-      maxTokens: 10000,
-      system: 'You are fixing a production regression. Make the smallest correct change. Keep the intent of the original commit unless it is fundamentally wrong. Do not touch tests.',
-      user: `Production error: ${sig.name}${sig.code ? ` [${sig.code}]` : ''}: ${sig.message}
+    const prompt = `Production error: ${sig.name}${sig.code ? ` [${sig.code}]` : ''}: ${sig.message}
 
 Guilty commit ${suspect.shortSha}: ${suspect.subject}
 ${suspect.diff.slice(0, 8000)}
 
-Reproducing test (${repro.path}) — currently FAILS, must PASS after your fix:
+Reproducing test (${repro.path}): currently FAILS, must PASS after your fix:
 \`\`\`js
 ${repro.code}\`\`\`
 
@@ -438,26 +447,39 @@ First write 1-2 sentences explaining the fix. Then give the COMPLETE new content
 FILE: path/to/file
 \`\`\`js
 ...full file...
-\`\`\``,
-    });
-    const files = parseFiles(reply);
-    const paths = Object.keys(files).filter((p) => editable.includes(p) || SOURCE_FILE.test(p));
-    if (!paths.length) { feedback = '\nYour previous reply had no FILE blocks in the required format.'; continue; }
-    for (const p of paths) sandbox.write(dir, p, files[p]);
-    sandbox.write(dir, repro.path, repro.code);
-
-    const [reproRun, suiteRun] = await Promise.all([
-      sandbox.runTestFile(dir, repro.path, 'repro with fix', headSha),
-      sandbox.runSuite(dir, 'full suite with fix', headSha),
-    ]);
-    emit({ type: 'test_run', run: reproRun });
-    emit({ type: 'test_run', run: suiteRun });
-    if (reproRun.passed && suiteRun.passed) {
-      const diff = git(dir, ['diff', '--', ...paths]);
-      const summary = reply.split('FILE:')[0].trim().split('\n').filter(Boolean).slice(0, 3).join(' ');
-      return { diff, verified: true, summary };
-    }
-    feedback = `\nYour previous fix did not pass.${!reproRun.passed ? `\nRepro test output:\n${summarizeRun(reproRun, 1500)}` : ''}${!suiteRun.passed ? `\nExisting suite output:\n${summarizeRun(suiteRun, 1500)}` : ''}`;
+\`\`\``;
+    const result = await hedged(async (signal, lane) => {
+      const reply = await llm.chat({
+        signal,
+        purpose: `write fix (attempt ${attempt}${lane === 2 ? ', hedge' : ''})`,
+        maxTokens: 10000,
+        temperature: lane === 1 ? 0.2 : 0.5,
+        system: 'You are fixing a production regression. Make the smallest correct change. Keep the intent of the original commit unless it is fundamentally wrong. Do not touch tests.',
+        user: prompt,
+      });
+      if (signal.aborted) return null;
+      const files = parseFiles(reply);
+      const paths = Object.keys(files).filter((p) => editable.includes(p) || SOURCE_FILE.test(p));
+      if (!paths.length) { feedback = '\nYour previous reply had no FILE blocks in the required format.'; return null; }
+      const dir = sandbox.checkout(headSha, `fix${attempt}-${lane}`);
+      for (const p of paths) sandbox.write(dir, p, files[p]);
+      sandbox.write(dir, repro.path, repro.code);
+      const [reproRun, suiteRun] = await Promise.all([
+        sandbox.runTestFile(dir, repro.path, 'repro with fix', headSha),
+        sandbox.runSuite(dir, 'full suite with fix', headSha),
+      ]);
+      if (signal.aborted) return null;
+      emit({ type: 'test_run', run: reproRun });
+      emit({ type: 'test_run', run: suiteRun });
+      if (reproRun.passed && suiteRun.passed) {
+        const diff = git(dir, ['diff', '--', ...paths]);
+        const summary = reply.split('FILE:')[0].trim().split('\n').filter(Boolean).slice(0, 3).join(' ');
+        return { diff, verified: true, summary };
+      }
+      feedback = `\nYour previous fix did not pass.${!reproRun.passed ? `\nRepro test output:\n${summarizeRun(reproRun, 1500)}` : ''}${!suiteRun.passed ? `\nExisting suite output:\n${summarizeRun(suiteRun, 1500)}` : ''}`;
+      return null;
+    }, HEDGE_MS.fix);
+    if (result) return result;
   }
   return undefined;
 }

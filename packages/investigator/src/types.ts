@@ -113,6 +113,8 @@ export interface Report {
   guiltySubject?: string;
   guiltyAuthor?: string;
   parentSha?: string;
+  /** The failing deploy's commit; the fix diff applies on top of it. */
+  deploySha?: string;
   service?: string;
   confidence: 'high' | 'medium' | 'low';
   confidenceReason: string;

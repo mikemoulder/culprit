@@ -39,6 +39,7 @@ export interface ChatOptions {
   maxTokens?: number;
   temperature?: number;
   retryOnTruncation?: boolean;
+  signal?: AbortSignal;
 }
 
 export class Llm {
@@ -68,7 +69,7 @@ export class Llm {
         ],
         max_tokens: o.maxTokens ?? 4000,
         temperature: o.temperature ?? 0.2,
-      })
+      }, { signal: o.signal })
       .withResponse();
     const call: LlmCall = {
       purpose: o.purpose,
@@ -122,4 +123,35 @@ export function extractJson<T>(text: string): T {
 export function extractCode(text: string, lang = '(?:js|javascript|mjs)?'): string | null {
   const m = text.match(new RegExp('```' + lang + '\\s*\\n([\\s\\S]*?)```'));
   return m ? m[1].trim() + '\n' : null;
+}
+
+/**
+ * Hedged request: start one attempt; if it has not produced a usable result after `delayMs`
+ * (or it fails early), start a second in parallel. The first usable result wins and the other
+ * is aborted. `attempt` returns null when its result is unusable. Resolves null if both are.
+ */
+export function hedged<T>(attempt: (signal: AbortSignal, lane: 1 | 2) => Promise<T | null>, delayMs: number): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    const controllers: AbortController[] = [];
+    let started = 0, running = 0, done = false;
+    let lastError: unknown;
+    const settle = (fn: () => void) => { if (done) return; done = true; clearTimeout(timer); controllers.forEach((c) => c.abort()); fn(); };
+    const afterLane = () => {
+      if (started < 2) start();                       // lane 1 ended badly before the hedge: hedge now
+      else if (running === 0) settle(() => (lastError ? reject(lastError) : resolve(null)));
+    };
+    const start = () => {
+      if (done || started >= 2) return;
+      const lane = (++started) as 1 | 2;
+      running++;
+      const c = new AbortController();
+      controllers.push(c);
+      attempt(c.signal, lane).then(
+        (v) => { running--; if (v !== null) settle(() => resolve(v)); else afterLane(); },
+        (err) => { running--; if (!c.signal.aborted) lastError = err; afterLane(); },
+      );
+    };
+    const timer = setTimeout(start, delayMs);
+    start();
+  });
 }

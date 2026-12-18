@@ -29,5 +29,5 @@ export function App() {
   }, [list, error]);
 
   if (!route.id) return <Lobby list={list} error={error} onOpen={(id) => (location.hash = `#/i/${id}`)} />;
-  return <Board s={state} onBack={() => (location.hash = '#/')} />;
+  return <Board s={state} summary={list.find((i) => i.id === route.id)} onBack={() => (location.hash = '#/')} />;
 }

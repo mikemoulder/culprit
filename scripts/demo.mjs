@@ -20,6 +20,35 @@ const DEPLOYS = join(DEMO, 'deploys.jsonl');
 const ALERTS = join(DEMO, 'alerts.jsonl');
 const PORT = Number(process.env.SHOP_PORT ?? 4100);
 
+// Optional GitHub mirror of the demo repo, so Culprit can open real fix PRs.
+// Set DEMO_REMOTE (env or the project .env), e.g. https://github.com/you/ember-goods.git
+function envFromFile(name) {
+  try {
+    const line = readFileSync(join(ROOT, '.env'), 'utf8').split('\n').find((l) => l.startsWith(`${name}=`));
+    return line ? line.slice(name.length + 1).trim().replace(/^["']|["']$/g, '') : undefined;
+  } catch { return undefined; }
+}
+const DEMO_REMOTE = process.env.DEMO_REMOTE ?? envFromFile('DEMO_REMOTE');
+
+function githubToken() {
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
+  try { return execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return null; }
+}
+
+/** Mirror main to GitHub. The token is passed per command, never stored in git config. */
+function pushMirror(force) {
+  if (!DEMO_REMOTE) return;
+  const token = githubToken();
+  if (!token) { console.warn('DEMO_REMOTE set but no GitHub token; skipping push'); return; }
+  const auth = Buffer.from(`x-access-token:${token}`).toString('base64');
+  try {
+    git(['-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}`, 'push', '-q', ...(force ? ['--force'] : []), 'origin', 'main']);
+    console.log(`  pushed main to ${DEMO_REMOTE}`);
+  } catch (e) {
+    console.warn(`  push to ${DEMO_REMOTE} failed: ${e.message.split('\n')[0]}`);
+  }
+}
+
 const git = (args, env = {}) =>
   execFileSync('git', args, { cwd: REPO, env: { ...process.env, ...env }, encoding: 'utf8' }).trim();
 
@@ -170,6 +199,8 @@ async function seed() {
     step.edit(after); writeTree(before, after);
     commit(step.message, step.author, step.date);
   }
+  if (DEMO_REMOTE) git(['remote', 'add', 'origin', DEMO_REMOTE]);
+  pushMirror(true);
   const sha = await startShop();
   recordDeploy(sha, 'routine deploy');
   console.log(`seeded ${REPO}\n  ${git(['log', '--oneline']).split('\n').length} commits, deployed ${sha.slice(0, 7)}`);
@@ -194,6 +225,7 @@ async function incident(name) {
     minutesAgo -= 7;
     console.log(`committed ${sha.slice(0, 7)} ${c.message.split('\n')[0]}`);
   }
+  pushMirror(false);
   const sha = await startShop();
   const deploy = recordDeploy(sha, 'merge to main');
   console.log(`deployed ${deploy.shortSha}`);
