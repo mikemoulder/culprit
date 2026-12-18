@@ -4,13 +4,22 @@ import type { Summary } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
 
+// Demo incidents. Each is a realistic bad commit that passes the shop's CI and breaks production.
+const SCENARIOS = [
+  { id: 'rounding', title: 'Rounding refactor', note: 'Prices move to float dollars. Every checkout is rejected by the gateway.' },
+  { id: 'currency', title: 'Config change', note: 'A currency override ships with a lowercase default.' },
+  { id: 'discount-null', title: 'Partial outage', note: 'A null discount code from mobile crashes one checkout in seven.' },
+  { id: 'red-herring', title: 'Two commits, one culprit', note: 'A catalog rename ships beside the real bug. Culprit bisects.' },
+] as const;
+
 export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string | null; onOpen: (id: string, replay?: boolean) => void }) {
   const [busy, setBusy] = useState(false);
+  const [scenario, setScenario] = useState<string>(SCENARIOS[0].id);
   const [msg, setMsg] = useState<string | null>(null);
   const simulate = async () => {
     setBusy(true); setMsg(null);
     try {
-      const r = await fetch('/api/demo/incident', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario: 'rounding' }) });
+      const r = await fetch('/api/demo/incident', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario }) });
       if (!r.ok) throw new Error((await r.json()).error ?? `Server replied ${r.status}`);
       setMsg('Deploying a bad commit to the Ember Goods shop. The board opens when the alert fires.');
     } catch (e) {
@@ -31,8 +40,16 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
           <div className="label" style={{ marginBottom: 16 }}>Incident detective</div>
           <h1>Find the commit that broke production. Prove it. Fix it.</h1>
           <p className="lede">When an alert fires, Culprit reads your logs, deploys and git history, rules out what the evidence rules out, and writes a test that fails on the guilty commit. You get the cause and a fix that already passes your suite.</p>
+          <div className="scenarios" role="radiogroup" aria-label="Incident to simulate">
+            {SCENARIOS.map((sc) => (
+              <button key={sc.id} role="radio" aria-checked={scenario === sc.id} className={`scenario ${scenario === sc.id ? 'on' : ''}`} onClick={() => setScenario(sc.id)} disabled={busy}>
+                <span className="scenario-title">{sc.title}</span>
+                <span className="scenario-note">{sc.note}</span>
+              </button>
+            ))}
+          </div>
           <button className="btn lg primary" onClick={simulate} disabled={busy}>
-            {busy ? <><LoaderCircle {...ICON} className="spin" /> Waiting for the alert</> : <><Play {...ICON} /> Break checkout on purpose</>}
+            {busy ? <><LoaderCircle {...ICON} className="spin" /> Waiting for the alert</> : <><Play {...ICON} /> Break production on purpose</>}
           </button>
           {msg && <p className="muted" style={{ marginTop: 12, fontSize: 12 }}>{msg}</p>}
           <ol className="steps-list">
@@ -45,7 +62,7 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
         <div className="history">
           <div className="history-head"><Clock {...ICON} /><span className="label">Past incidents</span></div>
           {list.length === 0 ? (
-            <div className="empty">No incidents yet. Break checkout on purpose to watch an investigation.</div>
+            <div className="empty">No incidents yet. Break production on purpose to watch an investigation.</div>
           ) : (
             <ul>
               {list.map((i) => (

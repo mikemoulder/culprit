@@ -46,7 +46,8 @@ export class Sandbox {
     });
   }
 
-  runTestFile(dir: string, file: string, label: string, sha: string) {
+  runTestFile(dir: string, file: string, label: string, sha: string, content?: string) {
+    if (content !== undefined) this.write(dir, file, content);
     return this.run(dir, [process.execPath, '--test', file], label, sha);
   }
 

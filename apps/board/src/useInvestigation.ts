@@ -7,6 +7,7 @@ export const STEPS = [
   { id: 'hypotheses', label: 'Propose hypotheses' },
   { id: 'check', label: 'Check evidence' },
   { id: 'reproduce', label: 'Reproduce' },
+  { id: 'bisect', label: 'Bisect' },
   { id: 'fix', label: 'Verify fix' },
   { id: 'report', label: 'Report' },
 ] as const;

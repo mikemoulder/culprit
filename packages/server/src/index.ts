@@ -132,7 +132,7 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/demo/incident') {
       if (demoRunning) return json(res, 409, { error: 'a demo incident is already running' });
       const { scenario = 'rounding', reset = true } = await readBody(req);
-      if (!/^[a-z-]+$/.test(scenario)) return json(res, 400, { error: 'bad scenario' });
+      if (!/^[a-z-]+$/.test(scenario) || !existsSync(join(ROOT, 'scripts/scenarios', `${scenario}.mjs`))) return json(res, 400, { error: `Unknown scenario "${scenario}"` });
       demoRunning = true;
       const env = { ...process.env, CULPRIT_WEBHOOK: `http://localhost:${PORT}/api/alerts` };
       const run = (args: string[]) => new Promise<number>((ok) => spawn(process.execPath, [join(ROOT, 'scripts/demo.mjs'), ...args], { env, stdio: 'inherit' }).on('close', (c) => ok(c ?? 1)));

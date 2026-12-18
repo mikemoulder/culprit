@@ -92,7 +92,7 @@ button { font: inherit; color: inherit; }
 .progress-head { display: flex; align-items: baseline; gap: var(--s3); }
 .progress-now { font-size: var(--fs-display); font-weight: 400; letter-spacing: -0.03em; line-height: 1; }
 .progress-detail { color: var(--ink-3); font-size: var(--fs-body); }
-.track { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.track { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
 .seg { display: grid; gap: 6px; }
 .seg-bar { height: 3px; border-radius: 2px; background: var(--line-strong); overflow: hidden; position: relative; }
 .seg-bar::after { content: ''; position: absolute; inset: 0; background: var(--bright); transform: scaleX(0); transform-origin: left; transition: transform 400ms ease; }
@@ -240,3 +240,12 @@ button { font: inherit; color: inherit; }
 }
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.scenarios { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 var(--s5); max-width: 520px; }
+.scenario { text-align: left; display: grid; gap: 4px; padding: 12px 14px; border-radius: var(--r-panel); border: 1px solid var(--line); background: transparent; cursor: pointer; transition: border-color 120ms, background 120ms; }
+.scenario:hover { border-color: var(--line-strong); background: var(--surface); }
+.scenario.on { border-color: var(--bright); background: var(--surface); }
+.scenario:disabled { cursor: not-allowed; opacity: 0.6; }
+.scenario-title { font-size: var(--fs-body); font-weight: 500; color: var(--ink); }
+.scenario-note { font-size: var(--fs-small); color: var(--ink-3); line-height: 1.4; }
+.lobby p.lede { margin-bottom: var(--s6); }

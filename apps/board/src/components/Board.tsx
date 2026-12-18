@@ -54,6 +54,7 @@ const RUNNING_TEXT: Record<string, string> = {
   hypotheses: 'Asking what could explain this failure',
   check: 'Testing each explanation against the evidence',
   reproduce: 'Writing a test that must fail on the suspect and pass on its parent',
+  bisect: 'Running the repro test commit by commit to find the first failure',
   fix: 'Running a candidate fix against the repro test and the full suite',
   report: 'Writing the root cause',
 };
