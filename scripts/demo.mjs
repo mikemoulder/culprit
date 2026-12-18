@@ -23,12 +23,12 @@ const PORT = Number(process.env.SHOP_PORT ?? 4100);
 const git = (args, env = {}) =>
   execFileSync('git', args, { cwd: REPO, env: { ...process.env, ...env }, encoding: 'utf8' }).trim();
 
-function commit(message, author, date) {
+function commit(message, author, date, committedAt = date) {
   const [, name, email] = author.match(/^(.*) <(.*)>$/);
   git(['add', '-A']);
   git(['commit', '-q', '-m', message], {
     GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date,
-    GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: date,
+    GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email, GIT_COMMITTER_DATE: committedAt,
   });
   return git(['rev-parse', 'HEAD']);
 }
@@ -184,10 +184,14 @@ async function incident(name) {
   await startShop();
   const pre = await traffic(Number(process.env.PRE_SECONDS ?? 5));
   console.log(`pre-incident traffic: ${JSON.stringify(pre)}`);
+  // Bad commits were authored a little while ago and merged now, like a real PR.
+  let minutesAgo = 20 + 7 * scenario.commits.length;
   for (const c of scenario.commits) {
     const before = readTree(); const after = { ...before };
     c.edit(after); writeTree(before, after);
-    const sha = commit(c.message, c.author, new Date().toISOString());
+    // Authored a while ago, merged to main just now (committer date = merge time).
+    const sha = commit(c.message, c.author, new Date(Date.now() - minutesAgo * 60000).toISOString(), new Date().toISOString());
+    minutesAgo -= 7;
     console.log(`committed ${sha.slice(0, 7)} ${c.message.split('\n')[0]}`);
   }
   const sha = await startShop();
