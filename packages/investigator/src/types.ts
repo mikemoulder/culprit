@@ -65,6 +65,7 @@ export interface TimelineItem {
   kind: 'commit' | 'deploy' | 'first_error' | 'error_spike' | 'alert';
   title: string;
   ref?: string;
+  author?: string;
 }
 
 export type HypothesisKind = 'code_change' | 'config_change' | 'dependency_change' | 'traffic_or_data' | 'infrastructure';
@@ -110,6 +111,9 @@ export interface Report {
   rootCause: string;
   guiltySha?: string;
   guiltySubject?: string;
+  guiltyAuthor?: string;
+  parentSha?: string;
+  service?: string;
   confidence: 'high' | 'medium' | 'low';
   confidenceReason: string;
   reproTest?: { path: string; code: string; failsOnGuilty: boolean; passesOnParent: boolean };

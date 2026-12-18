@@ -1,0 +1,318 @@
+import {
+  Check, X, GitCommitHorizontal, Rocket, Siren, TriangleAlert, Activity, FlaskConical, Minus, Plus,
+  Copy, Download, ScanSearch, Fingerprint, Network, Zap, ArrowLeft, CircleDot,
+} from 'lucide-react';
+import { useState } from 'react';
+import { CodeBlock, DiffBlock } from './Code';
+import { portrait, initials } from '../people';
+import { STEPS, useNow, type BoardState } from '../useInvestigation';
+import type { Hypothesis, TestRun, TimelineItem } from '../types';
+
+const ICON = { size: 14, strokeWidth: 1.5 } as const;
+
+function fmtElapsed(ms: number) {
+  const s = Math.max(0, ms) / 1000;
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, '0')}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
+}
+const clock = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour12: false });
+const short = (sha?: string) => sha?.slice(0, 7) ?? '';
+
+function Face({ name, size = 23 }: { name?: string; size?: number }) {
+  const src = portrait(name);
+  return src
+    ? <img src={src} alt={name} width={size} height={size} />
+    : <span className="mono" style={{ fontSize: 9 }}>{initials(name)}</span>;
+}
+
+// ── header ─────────────────────────────────────────────────────────────────
+function Topbar({ s, onBack }: { s: BoardState; onBack: () => void }) {
+  const running = !s.report && !s.ended;
+  const now = useNow(running);
+  const started = s.meta ? Date.parse(s.meta.startedAt) : now;
+  const elapsed = s.report ? s.report.durationMs : s.ended ? s.lastAt : now - started;
+  return (
+    <header className="topbar">
+      <button className="btn" onClick={onBack} aria-label="All incidents"><ArrowLeft {...ICON} /></button>
+      <div className="wordmark"><ScanSearch size={18} strokeWidth={1.6} /> Culprit</div>
+      <div className="crumbs"><span>/</span><b>{s.meta?.alert.service ?? '…'}</b><span>/</span><b>{s.meta?.alert.env ?? ''}</b></div>
+      <div className="incident-title">{s.meta?.alert.title ?? 'Loading incident'}</div>
+      <div className="spacer" />
+      <div className="live">
+        {running ? <><span className="dot pulse" /> Investigating</> : s.report ? <><span className="dot" /> Root cause found</> : <><span className="dot hollow" /> Stopped</>}
+      </div>
+      <div className="label" style={{ marginLeft: 8 }}>Time to root cause</div>
+      <div className="timer" aria-live="off">{fmtElapsed(elapsed)}</div>
+    </header>
+  );
+}
+
+// ── verdict band ───────────────────────────────────────────────────────────
+const RUNNING_TEXT: Record<string, string> = {
+  gather: 'Reading logs, deploys and git history',
+  timeline: 'Ordering deploys, commits and the first errors',
+  hypotheses: 'Asking what could explain this failure',
+  check: 'Testing each explanation against the evidence',
+  reproduce: 'Writing a test that must fail on the suspect and pass on its parent',
+  fix: 'Running a candidate fix against the repro test and the full suite',
+  report: 'Writing the root cause',
+};
+function Band({ s }: { s: BoardState }) {
+  const [copied, setCopied] = useState(false);
+  const r = s.report;
+  if (!r) {
+    const current = [...STEPS].reverse().find((st) => s.steps[st.id]) ?? STEPS[0];
+    const cur = s.steps[current.id];
+    const failed = s.ended?.status === 'failed';
+    return (
+      <section className="band" aria-label="Progress">
+        <div className="progress">
+          <div className="progress-head">
+            <div className="progress-now">{failed ? 'Investigation stopped' : `${current.label}`}</div>
+            <div className="progress-detail">{failed ? s.ended?.error : cur?.status === 'running' ? RUNNING_TEXT[current.id] : cur?.detail ?? RUNNING_TEXT.gather}</div>
+          </div>
+          <div className="track">
+            {STEPS.map((st) => (
+              <div key={st.id} className={`seg ${s.steps[st.id]?.status ?? 'pending'}`}>
+                <div className="seg-bar" />
+                <div className="seg-label">{st.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    );
+  }
+  const download = () => {
+    const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `culprit-${r.alertId}.json` });
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  const copyPatch = async () => {
+    if (!r.fix) return;
+    await navigator.clipboard.writeText(r.fix.diff);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  };
+  const failing = s.signatures[0];
+  return (
+    <section className="band" aria-label="Verdict">
+      <div className="verdict">
+        <div className="verdict-face">
+          {r.guiltyAuthor && portrait(r.guiltyAuthor) ? <img src={portrait(r.guiltyAuthor)!} alt={r.guiltyAuthor} /> : <div className="rail-dot" style={{ width: 72, height: 72 }}><GitCommitHorizontal size={24} strokeWidth={1.5} /></div>}
+          <span className="badge"><Fingerprint size={14} strokeWidth={1.8} /></span>
+        </div>
+        <div>
+          <div className="verdict-kicker">
+            <span className={`confidence ${r.confidence}`}>{r.confidence} confidence</span>
+            {r.guiltyAuthor && <span className="stat-inline">by <strong>{r.guiltyAuthor}</strong></span>}
+            {failing && <span className="stat-inline"><strong className="mono">{failing.count}</strong> failed requests</span>}
+            <span className="stat-inline"><strong className="mono">{(r.durationMs / 1000).toFixed(1)}s</strong> to verified fix</span>
+          </div>
+          <h1 className="verdict-title">
+            {r.guiltySha && <span className="sha">{short(r.guiltySha)}</span>}
+            {r.guiltySubject ?? 'No guilty commit identified'}
+          </h1>
+          <p className="verdict-cause">{r.rootCause}</p>
+        </div>
+        <div className="verdict-actions">
+          <button className="btn lg" onClick={download}><Download {...ICON} /> Report</button>
+          <button className="btn lg primary" onClick={copyPatch} disabled={!r.fix?.verified}>
+            {copied ? <><Check {...ICON} /> Patch copied</> : <><Copy {...ICON} /> Copy verified patch</>}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ── timeline ───────────────────────────────────────────────────────────────
+const TL_ICON: Record<TimelineItem['kind'], typeof Rocket> = {
+  commit: GitCommitHorizontal, deploy: Rocket, first_error: TriangleAlert, error_spike: Activity, alert: Siren,
+};
+
+function Timeline({ s }: { s: BoardState }) {
+  const guilty = s.report?.guiltySha;
+  return (
+    <section className="col" aria-label="Timeline">
+      <div className="col-head"><span className="label">Timeline</span><span className="label count mono">{s.timeline.length || ''}</span></div>
+      <div className="col-body">
+        {s.timeline.length === 0 ? <Skeleton rows={5} /> : (
+          <ol className="tl">
+            {s.timeline.map((t, i) => {
+              const Icon = TL_ICON[t.kind];
+              const isGuilty = t.kind === 'commit' && t.ref === guilty;
+              return (
+                <li key={i} className={`tl-item enter ${t.kind === 'alert' ? 'alert' : ''} ${isGuilty ? 'guilty' : ''}`} style={{ animationDelay: `${i * 60}ms` }}>
+                  <div className="tl-node">{t.kind === 'commit' && t.author ? <Face name={t.author} /> : <Icon size={12} strokeWidth={1.6} />}</div>
+                  <div>
+                    <div className="tl-time">{clock(t.ts)}</div>
+                    <div className="tl-title">
+                      {t.kind === 'commit' && <span className="sha">{t.title.split(' ')[0]}</span>}
+                      {t.kind === 'commit' ? t.title.split(' ').slice(1).join(' ') : t.title}
+                    </div>
+                    {t.author && <div className="tl-sub">{t.author}{isGuilty ? ' · guilty commit' : ''}</div>}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ── hypotheses ─────────────────────────────────────────────────────────────
+const KIND_LABEL: Record<Hypothesis['kind'], string> = {
+  code_change: 'Code change', config_change: 'Config change', dependency_change: 'Dependency change', traffic_or_data: 'Traffic or data', infrastructure: 'Infrastructure',
+};
+const STATUS_LABEL = { open: 'Checking', supported: 'Supported', eliminated: 'Eliminated', confirmed: 'Proven' } as const;
+
+function Hypotheses({ s }: { s: BoardState }) {
+  const order = { confirmed: 0, supported: 1, open: 2, eliminated: 3 } as const;
+  const list = [...s.hypotheses].sort((a, b) => order[a.status] - order[b.status]);
+  const eliminated = s.hypotheses.filter((h) => h.status === 'eliminated').length;
+  return (
+    <section className="col" aria-label="Hypotheses">
+      <div className="col-head">
+        <span className="label">Hypotheses</span>
+        {s.hypotheses.length > 0 && <span className="label count">{eliminated} of {s.hypotheses.length} eliminated by evidence</span>}
+      </div>
+      <div className="col-body">
+        {list.length === 0 ? <Skeleton rows={4} /> : list.map((h) => (
+          <article key={h.id} className={`hyp enter ${h.status}`}>
+            <div className="hyp-head">
+              <div className="hyp-mark">
+                {h.status === 'confirmed' ? <Check size={12} strokeWidth={2.2} /> : h.status === 'eliminated' ? <X size={12} strokeWidth={1.8} /> : h.status === 'supported' ? <CircleDot size={12} strokeWidth={1.8} /> : null}
+              </div>
+              <div>
+                <div className="hyp-kind">{KIND_LABEL[h.kind]}{h.suspectSha ? <span className="mono"> · {short(h.suspectSha)}</span> : null}</div>
+                <div className="hyp-title">{h.title}</div>
+              </div>
+              <div className="hyp-status">{STATUS_LABEL[h.status]}</div>
+            </div>
+            {h.evidence.length > 0 && (
+              <ul className="hyp-ev">
+                {h.evidence.map((e, i) => (
+                  <li key={i} className={e.supports ? 'for' : 'against'}>
+                    {e.supports ? <Plus size={12} strokeWidth={1.8} /> : <Minus size={12} strokeWidth={1.8} />}
+                    <span>{e.summary}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// ── proof ──────────────────────────────────────────────────────────────────
+function findRun(runs: TestRun[], label: string) { return runs.filter((r) => r.label === label).at(-1); }
+
+function RailNode({ role, sha, run, face, expectFail }: { role: string; sha?: string; run?: TestRun; face?: string; expectFail?: boolean }) {
+  const state = !run ? 'wait' : run.passed ? 'pass' : 'fail';
+  return (
+    <div className={`rail-node ${state}`}>
+      <div className="rail-dot">{face && portrait(face) ? <Face name={face} size={40} /> : run ? (run.passed ? <Check size={16} strokeWidth={1.8} /> : <X size={16} strokeWidth={1.8} />) : <GitCommitHorizontal size={16} strokeWidth={1.5} />}</div>
+      <div className="rail-sha">{sha ? short(sha) : '·······'}</div>
+      <div className="rail-role">{role}</div>
+      <span className={`chip ${state}`}>{state === 'wait' ? (expectFail ? 'expect fail' : 'expect pass') : state === 'pass' ? <><Check size={11} strokeWidth={2} /> PASS</> : <><X size={11} strokeWidth={2} /> FAIL</>}</span>
+    </div>
+  );
+}
+
+function Proof({ s }: { s: BoardState }) {
+  const suspectRun = findRun(s.runs, 'repro on suspect');
+  const parentRun = findRun(s.runs, 'repro on parent');
+  const fixRun = findRun(s.runs, 'repro with fix');
+  const suiteRun = findRun(s.runs, 'full suite with fix');
+  const guiltyAuthor = s.report?.guiltyAuthor ?? s.timeline.find((t) => t.kind === 'commit' && t.ref === suspectRun?.sha)?.author;
+  const reproStep = s.steps.reproduce?.status;
+  const testSection = (
+    <>
+      <div className="section-title"><FlaskConical {...ICON} /><span className="label">Reproducing test</span></div>
+      {s.repro ? <CodeBlock code={s.repro} /> : (
+        <div className="placeholder">{reproStep === 'running' ? 'Writing a test that must fail on the suspect and pass on its parent' : reproStep === 'done' || reproStep === 'skipped' ? 'Not reproduced. Culprit reports what the evidence supports and recommends a rollback.' : 'Waiting for a suspect commit'}</div>
+      )}
+    </>
+  );
+  const fixSection = (
+    <>
+      <div className="section-title"><GitCommitHorizontal {...ICON} /><span className="label">Verified fix</span>{s.report?.fix?.verified && <span className="chip pass" style={{ marginLeft: 'auto' }}><Check size={11} strokeWidth={2} /> repro + suite pass</span>}</div>
+      {s.diff ? <DiffBlock diff={s.diff} /> : <div className="placeholder">{s.steps.fix?.status === 'running' ? 'Generating a fix and running it against the repro test and the full suite' : 'Appears once the failure is reproduced'}</div>}
+    </>
+  );
+  return (
+    <section className="col" aria-label="Proof">
+      <div className="col-head"><span className="label">Proof</span><span className="label count">{s.runs.length ? `${s.runs.length} sandboxed runs` : ''}</span></div>
+      <div className="col-body">
+        <div className="rail" aria-label="Reproduction across commits">
+          <RailNode role="Parent" sha={parentRun?.sha ?? s.report?.parentSha} run={parentRun} />
+          <RailNode role="Guilty" sha={suspectRun?.sha ?? s.report?.guiltySha} run={suspectRun} face={suspectRun && !suspectRun.passed ? guiltyAuthor : undefined} expectFail />
+          <RailNode role="With fix" sha={fixRun?.sha} run={fixRun && suiteRun ? { ...fixRun, passed: fixRun.passed && suiteRun.passed } : fixRun} />
+        </div>
+
+        {s.runs.length > 0 && (
+          <ul className="runs">
+            {s.runs.map((r, i) => (
+              <li key={i} className="enter">
+                <span className={`chip ${r.passed ? 'pass' : 'fail'}`}>{r.passed ? <><Check size={11} strokeWidth={2} /> PASS</> : <><X size={11} strokeWidth={2} /> FAIL</>}</span>
+                <span>{r.label.replace('repro', 'Repro test').replace('full suite', 'Full existing suite')} <span className="sha">@{short(r.sha)}</span></span>
+                <span className="mono faint">{r.durationMs}ms</span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {/* Once a verified fix exists it is the payoff, so it moves above the test. */}
+        {s.diff ? <>{fixSection}{testSection}</> : <>{testSection}{fixSection}</>}
+      </div>
+    </section>
+  );
+}
+
+// ── model routing strip ────────────────────────────────────────────────────
+function Strip({ s }: { s: BoardState }) {
+  const byModel = s.calls.reduce<Record<string, number>>((m, c) => ((m[c.servedModel] = (m[c.servedModel] ?? 0) + 1), m), {});
+  const tokens = s.calls.reduce((n, c) => n + (c.completionTokens ?? 0), 0);
+  return (
+    <footer className="strip" aria-label="Model routing">
+      <div className="strip-title"><Network {...ICON} /> Nexus Auto routing</div>
+      <div className="calls">
+        {s.calls.length === 0 && <span>Each step is routed to the model that fits it. Served models appear here.</span>}
+        {[...s.calls].reverse().map((c, i) => (
+          <span className="call" key={s.calls.length - i}>
+            <Zap size={12} strokeWidth={1.6} /> {c.purpose.replace(/\s*\(.*\)$/, '')} <b>{c.servedModel}</b> <span className="mono">{(c.ms / 1000).toFixed(1)}s</span>
+          </span>
+        ))}
+      </div>
+      <div className="totals">
+        {Object.entries(byModel).map(([m, n]) => <span key={m}><span className="mono">{n}×</span> {m.replace(/-1214/, '')}</span>)}
+        {tokens > 0 && <span><span className="mono">{tokens.toLocaleString()}</span> tok</span>}
+      </div>
+    </footer>
+  );
+}
+
+function Skeleton({ rows }: { rows: number }) {
+  return <div aria-hidden>{Array.from({ length: rows }, (_, i) => <div key={i} className="skeleton" style={{ width: `${90 - ((i * 17) % 40)}%` }} />)}</div>;
+}
+
+export function Board({ s, onBack }: { s: BoardState; onBack: () => void }) {
+  return (
+    <div className="app">
+      <Topbar s={s} onBack={onBack} />
+      <Band s={s} />
+      <main className="main">
+        <Timeline s={s} />
+        <Hypotheses s={s} />
+        <Proof s={s} />
+      </main>
+      <Strip s={s} />
+    </div>
+  );
+}

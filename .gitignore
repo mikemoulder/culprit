@@ -6,3 +6,4 @@ dist/
 .culprit/
 *.log
 .DS_Store
+.design/

@@ -93,6 +93,9 @@ export async function investigate(alert: Alert, emit: Emit, opts: InvestigateOpt
       rootCause,
       guiltySha: suspect?.sha,
       guiltySubject: suspect?.subject,
+      guiltyAuthor: suspect?.author.replace(/ <.*>/, ''),
+      parentSha: suspect ? parentOf(repo, suspect.sha) ?? undefined : undefined,
+      service: alert.service,
       confidence,
       confidenceReason: reason,
       reproTest: repro,
@@ -137,7 +140,7 @@ function gather(alert: Alert): Context {
 function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
   const items: TimelineItem[] = [];
   if (ctx.lastGood) items.push({ ts: ctx.lastGood.ts, kind: 'deploy', title: `Deploy ${ctx.lastGood.shortSha} (last healthy release)`, ref: ctx.lastGood.sha });
-  for (const c of ctx.candidates) items.push({ ts: c.date, kind: 'commit', title: `${c.shortSha} ${c.subject} (${c.author.replace(/ <.*>/, '')})`, ref: c.sha });
+  for (const c of ctx.candidates) items.push({ ts: c.date, kind: 'commit', title: `${c.shortSha} ${c.subject}`, ref: c.sha, author: c.author.replace(/ <.*>/, '') });
   items.push({ ts: ctx.badDeploy.ts, kind: 'deploy', title: `Deploy ${ctx.badDeploy.shortSha}`, ref: ctx.badDeploy.sha });
   const sig = ctx.signatures[0];
   if (sig) {
@@ -146,7 +149,7 @@ function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
     if (s) items.push({ ts: sig.lastSeen, kind: 'error_spike', title: `${s.errors5xx}/${s.requests} requests failing on ${ctx.badDeploy.shortSha} (${Math.round((100 * s.errors5xx) / Math.max(s.requests, 1))}%)` });
   }
   items.push({ ts: alert.ts, kind: 'alert', title: `Alert: ${alert.title}` });
-  return items.sort((a, b) => a.ts.localeCompare(b.ts));
+  return items.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
 
 const KINDS: HypothesisKind[] = ['code_change', 'config_change', 'dependency_change', 'traffic_or_data', 'infrastructure'];
