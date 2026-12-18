@@ -1,16 +1,46 @@
-import { ScanSearch, Play, Clock, TriangleAlert, LoaderCircle } from 'lucide-react';
+import { ScanSearch, Play, TriangleAlert, LoaderCircle, Check, X, ArrowRight, GitPullRequestArrow, GitCommitHorizontal } from 'lucide-react';
 import { useState } from 'react';
+import { portrait } from '../people';
 import type { Summary } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
 
 // Demo incidents. Each is a realistic bad commit that passes the shop's CI and breaks production.
 const SCENARIOS = [
-  { id: 'rounding', title: 'Rounding refactor', note: 'Prices move to float dollars. Every checkout is rejected by the gateway.' },
+  { id: 'rounding', title: 'Rounding refactor', note: 'Prices move to float dollars. The payment gateway rejects every checkout.' },
   { id: 'currency', title: 'Config change', note: 'A currency override ships with a lowercase default.' },
   { id: 'discount-null', title: 'Partial outage', note: 'A null discount code from mobile crashes one checkout in seven.' },
-  { id: 'red-herring', title: 'Two commits, one culprit', note: 'A catalog rename ships beside the real bug. Culprit bisects.' },
+  { id: 'red-herring', title: 'Two commits, one culprit', note: 'A catalog rename ships beside the real bug.' },
 ] as const;
+
+const secs = (ms?: number) => (ms ? `${(ms / 1000).toFixed(1)} s` : '');
+const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { hour12: false, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** The latest solved case, shown as its own evidence: who, what, and the test that proves it. */
+function LatestCase({ c, onOpen }: { c: Summary; onOpen: () => void }) {
+  const face = portrait(c.guiltyAuthor);
+  return (
+    <article className="case">
+      <p className="case-alert">{c.alert.title}</p>
+      <div className="case-who">
+        {face ? <img src={face} alt="" /> : <span className="case-noface"><GitCommitHorizontal size={18} strokeWidth={1.5} /></span>}
+        <div>
+          <h2><span className="sha">{c.guilty}</span>{c.guiltySubject}</h2>
+          <p>{c.guiltyAuthor ? `${c.guiltyAuthor}'s commit. ` : ''}Found and fixed in {secs(c.durationMs)}, {c.confidence} confidence.</p>
+        </div>
+      </div>
+      <ol className="case-proof" aria-label="Reproducing test results">
+        <li><Check size={14} strokeWidth={2} /><span>Passes on the parent</span><span className="mono">{c.parent}</span></li>
+        <li className="fail"><X size={14} strokeWidth={2} /><span>Fails on the guilty commit</span><span className="mono">{c.guilty}</span></li>
+        <li><Check size={14} strokeWidth={2} /><span>Passes with the fix, along with the full suite</span><span /></li>
+      </ol>
+      <div className="case-actions">
+        <button className="btn" onClick={onOpen}>Open the case <ArrowRight {...ICON} /></button>
+        {c.pr && <a className="btn" href={c.pr.url} target="_blank" rel="noreferrer"><GitPullRequestArrow {...ICON} /> Fix PR #{c.pr.number}</a>}
+      </div>
+    </article>
+  );
+}
 
 export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string | null; onOpen: (id: string, replay?: boolean) => void }) {
   const [busy, setBusy] = useState(false);
@@ -21,12 +51,17 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
     try {
       const r = await fetch('/api/demo/incident', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario }) });
       if (!r.ok) throw new Error((await r.json()).error ?? `Server replied ${r.status}`);
-      setMsg('Deploying a bad commit to the Ember Goods shop. The board opens when the alert fires.');
+      setMsg('Deploying a bad commit to the Ember Goods shop. The case opens when the alert fires.');
     } catch (e) {
       setMsg((e as Error).message);
       setBusy(false);
     }
   };
+  const running = list.find((i) => i.status === 'running');
+  const solved = list.filter((i) => i.status === 'done' && i.guilty);
+  const latest = solved.find((i) => i.pr) ?? solved[0];
+  const earlier = list.filter((i) => i !== latest).slice(0, 6);
+
   return (
     <div className="lobby">
       <header className="topbar">
@@ -36,48 +71,58 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
         {error ? <span className="banner"><TriangleAlert {...ICON} /> {error}</span> : <span className="live"><span className="dot" /> Watching for alerts</span>}
       </header>
       <div className="lobby-body">
-        <div>
-          <div className="label" style={{ marginBottom: 16 }}>Incident detective</div>
-          <h1>Find the commit that broke production. Prove it. Fix it.</h1>
-          <p className="lede">When an alert fires, Culprit reads your logs, deploys and git history, rules out what the evidence rules out, and writes a test that fails on the guilty commit. You get the cause and a fix that already passes your suite.</p>
-          <div className="scenarios" role="radiogroup" aria-label="Incident to simulate">
+        <section className="lobby-act" aria-labelledby="lobby-title">
+          <h1 id="lobby-title">Find the commit that broke production. Prove it. Fix it.</h1>
+          <p className="lede">When an alert fires, Culprit reads the logs, deploys and git history, and writes a test that fails on the guilty commit and passes on its parent. Then it opens a pull request with a fix that passes that test and your whole suite.</p>
+
+          <fieldset className="scenarios" disabled={busy}>
+            <legend>Choose an incident for the demo shop</legend>
             {SCENARIOS.map((sc) => (
-              <button key={sc.id} role="radio" aria-checked={scenario === sc.id} className={`scenario ${scenario === sc.id ? 'on' : ''}`} onClick={() => setScenario(sc.id)} disabled={busy}>
+              <label key={sc.id} className={`scenario ${scenario === sc.id ? 'on' : ''}`}>
+                <input type="radio" name="scenario" value={sc.id} checked={scenario === sc.id} onChange={() => setScenario(sc.id)} />
                 <span className="scenario-title">{sc.title}</span>
                 <span className="scenario-note">{sc.note}</span>
-              </button>
+              </label>
             ))}
+          </fieldset>
+          <div className="lobby-go">
+            <button className="btn lg primary" onClick={simulate} disabled={busy}>
+              {busy ? <><LoaderCircle {...ICON} className="spin" /> Waiting for the alert</> : <><Play {...ICON} /> Break production</>}
+            </button>
+            <span className="lobby-hint">Deploys a bad commit to a real local shop and sends it traffic.</span>
           </div>
-          <button className="btn lg primary" onClick={simulate} disabled={busy}>
-            {busy ? <><LoaderCircle {...ICON} className="spin" /> Waiting for the alert</> : <><Play {...ICON} /> Break production on purpose</>}
-          </button>
-          {msg && <p className="muted" style={{ marginTop: 12, fontSize: 12 }}>{msg}</p>}
-          <ol className="steps-list">
-            <li>Groups the errors and builds the incident timeline</li>
-            <li>Proposes competing causes and eliminates them with evidence</li>
-            <li>Writes a test that fails on the guilty commit and passes on its parent</li>
-            <li>Ships a fix only after it passes that test and your full suite</li>
-          </ol>
-        </div>
-        <div className="history">
-          <div className="history-head"><Clock {...ICON} /><span className="label">Past incidents</span></div>
-          {list.length === 0 ? (
-            <div className="empty">No incidents yet. Break production on purpose to watch an investigation.</div>
-          ) : (
-            <ul>
-              {list.map((i) => (
-                <li key={i.id}>
-                  <a href={`#/i/${i.id}`} onClick={(e) => { e.preventDefault(); onOpen(i.id); }}>
-                    <span className="t">{i.alert.title}</span>
-                    <span className="m">{i.status === 'running' ? 'investigating' : i.status === 'failed' ? 'stopped' : `${i.confidence} · ${i.guilty ?? 'no commit'}`}</span>
-                    <span className="m">{new Date(i.startedAt).toLocaleString('en-GB', { hour12: false })}</span>
-                    <span className="m">{i.durationMs ? `${(i.durationMs / 1000).toFixed(1)}s` : ''}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
+          {msg && <p className="lobby-msg" role="status">{msg}</p>}
+        </section>
+
+        <section className="lobby-cases" aria-label="Cases">
+          {running && (
+            <a className="case-running" href={`#/i/${running.id}`} onClick={(e) => { e.preventDefault(); onOpen(running.id); }}>
+              <span className="dot pulse" /> Investigating now: {running.alert.title} <ArrowRight {...ICON} />
+            </a>
           )}
-        </div>
+          {latest ? <LatestCase c={latest} onOpen={() => onOpen(latest.id)} /> : (
+            <div className="empty">No cases yet. Break production to watch the first investigation.</div>
+          )}
+          {earlier.length > 0 && (
+            <div className="earlier">
+              <h3>Earlier cases</h3>
+              <ul>
+                {earlier.map((i) => (
+                  <li key={i.id}>
+                    <a href={`#/i/${i.id}`} onClick={(e) => { e.preventDefault(); onOpen(i.id); }}>
+                      <span className="t">
+                        {i.status === 'running' ? 'Investigating' : i.status === 'failed' ? 'Stopped' : <><span className="sha">{i.guilty}</span>{i.guiltySubject ?? 'No guilty commit found'}</>}
+                      </span>
+                      <span className="m">{when(i.startedAt)}</span>
+                      <span className="m sub">{i.alert.title}</span>
+                      <span className="m">{secs(i.durationMs)}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

@@ -41,7 +41,7 @@ function Topbar({ s, onBack }: { s: BoardState; onBack: () => void }) {
       <div className="live">
         {running ? <><span className="dot pulse" /> Investigating</> : s.report ? <><span className="dot" /> Root cause found</> : <><span className="dot hollow" /> Stopped</>}
       </div>
-      <div className="label" style={{ marginLeft: 8 }}>Time to root cause</div>
+      <div className="timer-label">Time to root cause</div>
       <div className="timer" aria-live="off">{fmtElapsed(elapsed)}</div>
     </header>
   );
@@ -120,7 +120,7 @@ function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
         </div>
         <div>
           <div className="verdict-kicker">
-            <span className={`confidence ${r.confidence}`}>{r.confidence} confidence</span>
+            <span className={`confidence ${r.confidence}`}>{r.confidence === 'high' && <Check size={13} strokeWidth={2.2} />}{r.confidence[0].toUpperCase() + r.confidence.slice(1)} confidence</span>
             {r.guiltyAuthor && <span className="stat-inline">by <strong>{r.guiltyAuthor}</strong></span>}
             {failing && <span className="stat-inline"><strong className="mono">{failing.count}</strong> failed requests</span>}
             <span className="stat-inline"><strong className="mono">{(r.durationMs / 1000).toFixed(1)}s</strong> to verified fix</span>
@@ -162,7 +162,7 @@ function Timeline({ s }: { s: BoardState }) {
   const guilty = s.report?.guiltySha;
   return (
     <section className="col" aria-label="Timeline">
-      <div className="col-head"><span className="label">Timeline</span><span className="label count mono">{s.timeline.length || ''}</span></div>
+      <div className="col-head"><h2>Timeline</h2><span className="count">{s.timeline.length ? `${s.timeline.length} events` : ''}</span></div>
       <div className="col-body">
         {s.timeline.length === 0 ? <Skeleton rows={5} /> : (
           <ol className="tl">
@@ -194,7 +194,7 @@ function Timeline({ s }: { s: BoardState }) {
 const KIND_LABEL: Record<Hypothesis['kind'], string> = {
   code_change: 'Code change', config_change: 'Config change', dependency_change: 'Dependency change', traffic_or_data: 'Traffic or data', infrastructure: 'Infrastructure',
 };
-const STATUS_LABEL = { open: 'Checking', supported: 'Supported', eliminated: 'Eliminated', confirmed: 'Proven' } as const;
+const STATUS_LABEL = { open: 'Checking', supported: 'Supported', eliminated: 'Ruled out', confirmed: 'Proven' } as const;
 
 function Hypotheses({ s }: { s: BoardState }) {
   const order = { confirmed: 0, supported: 1, open: 2, eliminated: 3 } as const;
@@ -203,8 +203,8 @@ function Hypotheses({ s }: { s: BoardState }) {
   return (
     <section className="col" aria-label="Hypotheses">
       <div className="col-head">
-        <span className="label">Hypotheses</span>
-        {s.hypotheses.length > 0 && <span className="label count">{eliminated} of {s.hypotheses.length} eliminated by evidence</span>}
+        <h2>Possible causes</h2>
+        {s.hypotheses.length > 0 && <span className="count">{eliminated} of {s.hypotheses.length} ruled out by evidence</span>}
       </div>
       <div className="col-body">
         {list.length === 0 ? <Skeleton rows={4} /> : list.map((h) => (
@@ -246,7 +246,7 @@ function RailNode({ role, sha, run, face, expectFail }: { role: string; sha?: st
       <div className="rail-dot">{face && portrait(face) ? <Face name={face} size={40} /> : run ? (run.passed ? <Check size={16} strokeWidth={1.8} /> : <X size={16} strokeWidth={1.8} />) : <GitCommitHorizontal size={16} strokeWidth={1.5} />}</div>
       <div className="rail-sha">{sha ? short(sha) : '·······'}</div>
       <div className="rail-role">{role}</div>
-      <span className={`chip ${state}`}>{state === 'wait' ? (expectFail ? 'expect fail' : 'expect pass') : state === 'pass' ? <><Check size={11} strokeWidth={2} /> PASS</> : <><X size={11} strokeWidth={2} /> FAIL</>}</span>
+      <span className={`chip ${state}`}>{state === 'wait' ? (expectFail ? 'Should fail' : 'Should pass') : state === 'pass' ? <><Check size={11} strokeWidth={2} /> Passes</> : <><X size={11} strokeWidth={2} /> Fails</>}</span>
     </div>
   );
 }
@@ -260,25 +260,28 @@ function Proof({ s }: { s: BoardState }) {
   const reproStep = s.steps.reproduce?.status;
   const testSection = (
     <>
-      <div className="section-title"><FlaskConical {...ICON} /><span className="label">Reproducing test</span></div>
+      <div className="section-title"><FlaskConical {...ICON} /><h3>Reproducing test</h3></div>
       {s.repro ? <CodeBlock code={s.repro} /> : (
-        <div className="placeholder">{reproStep === 'running' ? 'Writing a test that must fail on the suspect and pass on its parent' : reproStep === 'done' || reproStep === 'skipped' ? 'Not reproduced. Culprit reports what the evidence supports and recommends a rollback.' : 'Waiting for a suspect commit'}</div>
+        <div className="placeholder">{reproStep === 'running' ? 'Writing a test that must fail on the suspect and pass on its parent'
+          : (s.report || s.ended) && (reproStep === 'done' || reproStep === 'skipped') ? 'Not reproduced. Culprit reports what the evidence supports and recommends a rollback.'
+          : s.runs.some((r) => !r.passed) ? 'Failure reproduced. Narrowing it down to one commit before showing the test.'
+          : 'Waiting for a suspect commit'}</div>
       )}
     </>
   );
   const fixSection = (
     <>
-      <div className="section-title"><GitCommitHorizontal {...ICON} /><span className="label">Verified fix</span>{s.report?.fix?.verified && <span className="chip pass" style={{ marginLeft: 'auto' }}><Check size={11} strokeWidth={2} /> repro + suite pass</span>}</div>
+      <div className="section-title"><GitCommitHorizontal {...ICON} /><h3>Verified fix</h3>{s.report?.fix?.verified && <span className="section-note"><Check size={12} strokeWidth={2} /> Passes the repro test and the full suite</span>}</div>
       {s.diff ? <DiffBlock diff={s.diff} /> : <div className="placeholder">{s.steps.fix?.status === 'running' ? 'Generating a fix and running it against the repro test and the full suite' : 'Appears once the failure is reproduced'}</div>}
     </>
   );
   return (
     <section className="col" aria-label="Proof">
-      <div className="col-head"><span className="label">Proof</span><span className="label count">{s.runs.length ? `${s.runs.length} sandboxed runs` : ''}</span></div>
+      <div className="col-head"><h2>Proof</h2><span className="count">{s.runs.length ? `${s.runs.length} test runs, each in its own checkout` : ''}</span></div>
       <div className="col-body">
         <div className="rail" aria-label="Reproduction across commits">
           <RailNode role="Parent" sha={parentRun?.sha ?? s.report?.parentSha} run={parentRun} />
-          <RailNode role="Guilty" sha={suspectRun?.sha ?? s.report?.guiltySha} run={suspectRun} face={suspectRun && !suspectRun.passed ? guiltyAuthor : undefined} expectFail />
+          <RailNode role="Guilty commit" sha={suspectRun?.sha ?? s.report?.guiltySha} run={suspectRun} face={suspectRun && !suspectRun.passed ? guiltyAuthor : undefined} expectFail />
           <RailNode role="With fix" sha={fixRun?.sha} run={fixRun && suiteRun ? { ...fixRun, passed: fixRun.passed && suiteRun.passed } : fixRun} />
         </div>
 
@@ -286,8 +289,8 @@ function Proof({ s }: { s: BoardState }) {
           <ul className="runs">
             {s.runs.map((r, i) => (
               <li key={i} className="enter">
-                <span className={`chip ${r.passed ? 'pass' : 'fail'}`}>{r.passed ? <><Check size={11} strokeWidth={2} /> PASS</> : <><X size={11} strokeWidth={2} /> FAIL</>}</span>
-                <span>{r.label.replace('repro', 'Repro test').replace('full suite', 'Full existing suite')} <span className="sha">@{short(r.sha)}</span></span>
+                <span className={`chip ${r.passed ? 'pass' : 'fail'}`}>{r.passed ? <><Check size={11} strokeWidth={2} /> Pass</> : <><X size={11} strokeWidth={2} /> Fail</>}</span>
+                <span>{r.label.replace(/^repro/, 'Repro test').replace(/^full suite/, 'Full existing suite')} <span className="sha">@{short(r.sha)}</span></span>
                 <span className="mono faint">{r.durationMs}ms</span>
               </li>
             ))}
@@ -318,7 +321,7 @@ function Strip({ s }: { s: BoardState }) {
       </div>
       <div className="totals">
         {Object.entries(byModel).map(([m, n]) => <span key={m}><span className="mono">{n}×</span> {m.replace(/-1214/, '')}</span>)}
-        {tokens > 0 && <span><span className="mono">{tokens.toLocaleString()}</span> tok</span>}
+        {tokens > 0 && <span><span className="mono">{tokens.toLocaleString()}</span> tokens</span>}
       </div>
     </footer>
   );

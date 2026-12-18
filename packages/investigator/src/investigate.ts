@@ -84,7 +84,7 @@ export async function investigate(alert: Alert, emit: Emit, opts: InvestigateOpt
         repro = await step('reproduce', () => reproduce(llm, sandbox, repo, { bad: ctx.badDeploy.sha, good, commits: suspectCommits, badLabel: 'repro on failing deploy', goodLabel: 'repro on last healthy deploy' }, sig, emit, opts.maxReproAttempts ?? 3),
           (r) => (r ? `repro test fails on deploy ${ctx.badDeploy.shortSha}, passes on ${good.slice(0, 7)}` : 'could not reproduce'));
         if (repro) {
-          suspect = await step('bisect', () => bisect(sandbox, ctx.candidates, repro!, emit), (c) => `first failing commit: ${c.shortSha} (${ctx.candidates.length} commits, ${Math.ceil(Math.log2(ctx.candidates.length))} steps)`);
+          suspect = await step('bisect', () => bisect(sandbox, ctx.candidates, repro!, emit), (c) => { const n = Math.ceil(Math.log2(ctx.candidates.length)); return `First failing commit is ${c.shortSha}: ${ctx.candidates.length} commits checked in ${n} ${n === 1 ? 'step' : 'steps'}`; });
           // Show the proof pair for the guilty commit itself.
           const parent = parentOf(repo, suspect.sha)!;
           const [onBad, onGood] = await Promise.all([
@@ -413,7 +413,7 @@ async function bisect(sandbox: Sandbox, commits: Commit[], repro: NonNullable<Re
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     const c = commits[mid];
-    const run = await sandbox.runTestFile(sandbox.checkout(c.sha, 'bisect'), repro.path, `bisect ${c.shortSha}`, c.sha, repro.code);
+    const run = await sandbox.runTestFile(sandbox.checkout(c.sha, 'bisect'), repro.path, `repro on ${c.shortSha} (bisect)`, c.sha, repro.code);
     emit({ type: 'test_run', run });
     if (isBrokenTest(run)) throw new Error(`bisect: test could not run at ${c.shortSha}`);
     if (run.passed) lo = mid + 1; else hi = mid;

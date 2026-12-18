@@ -44,7 +44,7 @@ Culprit branches from the failing deploy, applies the verified fix, adds the rep
 
 The demo ships a small store, **Ember Goods** (`demo/shop`, no dependencies, 16 tests), and four ways to break it. In each one, CI passes on the bad code, because the tests are loose in a realistic way, and production fails.
 
-![Scenario picker: rounding refactor, config change, partial outage, two commits one culprit](docs/media/scenarios.png)
+![Start page: pick one of four incidents, with the latest solved case and its proof beside it](docs/media/scenarios.png)
 
 | Scenario | What ships | Why it is hard |
 |---|---|---|
@@ -147,7 +147,7 @@ npm install
 npm start                     # builds the board, serves http://localhost:4300
 ```
 
-Open http://localhost:4300, pick an incident, and press **Break production on purpose**. Culprit creates the shop repo, deploys it, sends traffic, breaks it, and starts investigating when the alert fires. The first run takes a little longer while the shop's history is created.
+Open http://localhost:4300, pick an incident, and press **Break production**. Culprit creates the shop repo, deploys it, sends traffic, breaks it, and starts investigating when the alert fires. The first run takes a little longer while the shop's history is created.
 
 **From a terminal instead:**
 

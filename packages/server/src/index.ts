@@ -51,6 +51,8 @@ const summary = (i: Investigation) => {
   return {
     id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status,
     confidence: i.report?.confidence, guilty: i.report?.guiltySha?.slice(0, 7), durationMs: i.report?.durationMs,
+    guiltySubject: i.report?.guiltySubject, guiltyAuthor: i.report?.guiltyAuthor, parent: i.report?.parentSha?.slice(0, 7),
+    fixVerified: Boolean(i.report?.fix?.verified),
     github: gh ? `${gh.owner}/${gh.name}` : null,
     pr: i.pr ?? null,
     prBlocker: i.report ? prBlocker(i.alert.repo, i.report) : null,

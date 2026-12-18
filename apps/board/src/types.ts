@@ -11,6 +11,10 @@ export interface Summary {
   guilty?: string;
   durationMs?: number;
   github?: string | null;
+  guiltySubject?: string;
+  guiltyAuthor?: string;
+  parent?: string;
+  fixVerified?: boolean;
   pr?: { url: string; number: number; branch: string; created: boolean } | null;
   prBlocker?: string | null;
 }

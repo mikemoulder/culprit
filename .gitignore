@@ -8,3 +8,5 @@ dist/
 .DS_Store
 .design/
 .notes/
+.claude/skills/
+.taste-skill/
