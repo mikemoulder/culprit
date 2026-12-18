@@ -1,0 +1,25 @@
+{
+  "name": "culprit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Culprit investigates production incidents: finds the guilty commit, proves it with a reproducing test, and proposes a verified fix.",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -b packages/investigator",
+    "demo:seed": "node scripts/seed-demo.mjs",
+    "demo:incident": "node scripts/incident.mjs",
+    "investigate": "npm run -w @culprit/investigator investigate --"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

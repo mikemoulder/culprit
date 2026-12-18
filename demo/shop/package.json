@@ -1,0 +1,11 @@
+{
+  "name": "ember-goods",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Ember Goods: a small online store (Culprit demo target). Zero dependencies.",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "@culprit/investigator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "investigate": "tsx src/cli.ts",
+    "test": "node --import tsx --test src/**/*.test.ts"
+  },
+  "dependencies": {
+    "openai": "^7.79.0"
+  }
+}
