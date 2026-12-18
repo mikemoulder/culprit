@@ -58,26 +58,26 @@ Scenario sources: `scripts/scenarios/*.mjs`. Each one is a real commit made to a
 ## How it works
 
 ```mermaid
-flowchart LR
-  subgraph demo["scripts/demo.mjs + demo/shop"]
-    shop["Ember Goods shop<br/>(git repo, logs, deploys)"]
-  end
-  shop -- "alert webhook" --> server
-  subgraph server["packages/server"]
-    api["HTTP API + SSE stream"]
-  end
-  api --> inv
+flowchart TB
+  shop["Ember Goods shop: git repo, deploys, logs<br/>demo/shop + scripts/demo.mjs"]
+  server["HTTP API, alert webhook, SSE stream<br/>packages/server"]
+  board["Live investigation board<br/>apps/board"]
+  nexus["Fireworks Nexus Auto<br/>model: auto"]
+  gh["GitHub pull request<br/>github.ts"]
   subgraph inv["packages/investigator"]
     direction TB
-    g["gather + timeline<br/>sources.ts"] --> h["hypotheses<br/>(model)"]
-    h --> c["evidence checks<br/>(deterministic)"]
-    c --> r["repro test in git worktrees<br/>sandbox.ts"]
-    r --> b["bisect"]
-    b --> f["fix + full suite<br/>sandbox.ts"]
+    g["1. Gather evidence, build timeline<br/>sources.ts"] --> h["2. Propose hypotheses<br/>model"]
+    h --> c["3. Check evidence<br/>deterministic"]
+    c --> r["4. Repro test on suspect and parent<br/>git worktrees, sandbox.ts"]
+    r --> b["5. Bisect when several suspects survive"]
+    b --> f["6. Fix, then repro test and full suite<br/>sandbox.ts"]
+    f --> rep["7. Report: verdict, confidence, summary"]
   end
-  inv -- "model: auto" --> nexus["Fireworks Nexus Auto"]
-  f -- "branch, commit, PR" --> gh["GitHub<br/>github.ts"]
-  api -- "events" --> board["apps/board<br/>live investigation board"]
+  shop -- "alert" --> server
+  server --> g
+  h & r & f & rep -. "model calls" .-> nexus
+  rep -- "Open fix PR" --> gh
+  server -- "events" --> board
 ```
 
 | Part | What it does | Where |
