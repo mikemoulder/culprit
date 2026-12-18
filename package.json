@@ -5,7 +5,8 @@
   "description": "Culprit investigates production incidents: finds the guilty commit, proves it with a reproducing test, and proposes a verified fix.",
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/*"
   ],
   "engines": {
     "node": ">=22"
@@ -14,7 +15,11 @@
     "typecheck": "tsc -b packages/investigator",
     "demo:seed": "node scripts/seed-demo.mjs",
     "demo:incident": "node scripts/incident.mjs",
-    "investigate": "npm run -w @culprit/investigator investigate --"
+    "investigate": "npm run -w @culprit/investigator investigate --",
+    "server": "npm run -w @culprit/server start",
+    "board:dev": "npm run -w @culprit/board dev",
+    "board:build": "npm run -w @culprit/board build",
+    "start": "npm run board:build && npm run server"
   },
   "license": "MIT",
   "devDependencies": {

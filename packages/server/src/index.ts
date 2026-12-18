@@ -1,0 +1,160 @@
+// Culprit server: alert webhook in, live investigation stream out (Server-Sent Events).
+//
+//   POST /api/alerts                    start an investigation for an alert (webhook)
+//   GET  /api/investigations            list investigations, newest first
+//   GET  /api/investigations/:id        one investigation (alert, events, report)
+//   GET  /api/investigations/:id/stream SSE: replays past events, then streams live ones
+//   GET  /api/stream                    SSE: announces new investigations
+//   POST /api/demo/incident             run a demo scenario against the Ember Goods shop
+//   GET  /*                             the built board (apps/board/dist)
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { investigate, type Alert, type InvestigationEvent, type Report } from '@culprit/investigator';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const DATA = join(ROOT, '.culprit/investigations');
+const DIST = join(ROOT, 'apps/board/dist');
+const PORT = Number(process.env.PORT ?? 4300);
+mkdirSync(DATA, { recursive: true });
+
+interface Investigation {
+  id: string;
+  alert: Alert;
+  startedAt: string;
+  status: 'running' | 'done' | 'failed';
+  events: (InvestigationEvent & { at: number })[];
+  report?: Report;
+  error?: string;
+}
+
+const investigations = new Map<string, Investigation>();
+const watchers = new Map<string, Set<ServerResponse>>();
+const lobby = new Set<ServerResponse>();
+
+// Load past investigations so the board can replay them.
+for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
+  try {
+    const inv = JSON.parse(readFileSync(join(DATA, f), 'utf8')) as Investigation;
+    if (inv.status === 'running') inv.status = 'failed';
+    investigations.set(inv.id, inv);
+  } catch {}
+}
+
+const persist = (inv: Investigation) => writeFileSync(join(DATA, `${inv.id}.json`), JSON.stringify(inv));
+const sse = (res: ServerResponse, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+const summary = (i: Investigation) => ({
+  id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status,
+  confidence: i.report?.confidence, guilty: i.report?.guiltySha?.slice(0, 7), durationMs: i.report?.durationMs,
+});
+
+function startInvestigation(alert: Alert): Investigation {
+  const existing = investigations.get(alert.id);
+  if (existing) return existing;
+  const inv: Investigation = { id: alert.id, alert, startedAt: new Date().toISOString(), status: 'running', events: [] };
+  investigations.set(inv.id, inv);
+  const t0 = Date.now();
+  for (const res of lobby) sse(res, 'investigation', summary(inv));
+
+  const emit = (e: InvestigationEvent) => {
+    const stamped = { ...e, at: Date.now() - t0 };
+    inv.events.push(stamped);
+    for (const res of watchers.get(inv.id) ?? []) sse(res, 'event', stamped);
+  };
+
+  investigate(alert, emit)
+    .then((report) => { inv.report = report; inv.status = 'done'; })
+    .catch((err: Error) => { inv.error = err.message; inv.status = 'failed'; console.error(`[${inv.id}]`, err); })
+    .finally(() => {
+      persist(inv);
+      for (const res of watchers.get(inv.id) ?? []) sse(res, 'end', { status: inv.status, error: inv.error });
+      for (const res of lobby) sse(res, 'investigation', summary(inv));
+    });
+  console.log(`[${inv.id}] investigating: ${alert.title}`);
+  return inv;
+}
+
+async function readBody(req: IncomingMessage): Promise<any> {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  return body ? JSON.parse(body) : {};
+}
+
+function json(res: ServerResponse, status: number, payload: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(payload));
+}
+
+function openStream(req: IncomingMessage, res: ServerResponse) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
+  req.on('close', () => clearInterval(ping));
+}
+
+let demoRunning = false;
+
+const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
+  const path = url.pathname;
+  try {
+    if (req.method === 'POST' && path === '/api/alerts') {
+      const alert = (await readBody(req)) as Alert;
+      if (!alert?.id || !alert.repo || !alert.logFile || !alert.deploysFile) return json(res, 400, { error: 'alert needs id, repo, logFile, deploysFile' });
+      return json(res, 202, summary(startInvestigation(alert)));
+    }
+    if (req.method === 'GET' && path === '/api/investigations') {
+      return json(res, 200, [...investigations.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).map(summary));
+    }
+    if (req.method === 'GET' && path === '/api/stream') {
+      openStream(req, res);
+      lobby.add(res);
+      req.on('close', () => lobby.delete(res));
+      return;
+    }
+    const m = path.match(/^\/api\/investigations\/([\w-]+)(\/stream)?$/);
+    if (req.method === 'GET' && m) {
+      const inv = investigations.get(m[1]);
+      if (!inv) return json(res, 404, { error: 'not found' });
+      if (!m[2]) return json(res, 200, inv);
+      openStream(req, res);
+      sse(res, 'meta', summary(inv));
+      for (const e of inv.events) sse(res, 'event', e);
+      if (inv.status !== 'running') { sse(res, 'end', { status: inv.status, error: inv.error }); return; }
+      const set = watchers.get(inv.id) ?? new Set();
+      set.add(res); watchers.set(inv.id, set);
+      req.on('close', () => set.delete(res));
+      return;
+    }
+    if (req.method === 'POST' && path === '/api/demo/incident') {
+      if (demoRunning) return json(res, 409, { error: 'a demo incident is already running' });
+      const { scenario = 'rounding', reset = true } = await readBody(req);
+      if (!/^[a-z-]+$/.test(scenario)) return json(res, 400, { error: 'bad scenario' });
+      demoRunning = true;
+      const env = { ...process.env, CULPRIT_WEBHOOK: `http://localhost:${PORT}/api/alerts` };
+      const run = (args: string[]) => new Promise<number>((ok) => spawn(process.execPath, [join(ROOT, 'scripts/demo.mjs'), ...args], { env, stdio: 'inherit' }).on('close', (c) => ok(c ?? 1)));
+      (async () => {
+        try {
+          if (reset) { await run(['reset']); await run(['seed']); }
+          await run(['incident', scenario]);
+        } finally { demoRunning = false; }
+      })();
+      return json(res, 202, { started: scenario });
+    }
+    if (req.method === 'GET' && !path.startsWith('/api/')) {
+      if (!existsSync(DIST)) return json(res, 503, { error: 'board not built: run npm run board:build, or use npm run board:dev' });
+      let file = join(DIST, path === '/' ? 'index.html' : path);
+      if (!file.startsWith(DIST) || !existsSync(file) || statSync(file).isDirectory()) file = join(DIST, 'index.html');
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+      return res.end(readFileSync(file));
+    }
+    json(res, 404, { error: 'not found' });
+  } catch (err) {
+    json(res, 500, { error: (err as Error).message });
+  }
+});
+
+server.listen(PORT, () => console.log(`Culprit server on http://localhost:${PORT}  (webhook: POST /api/alerts)`));
