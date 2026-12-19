@@ -32,7 +32,8 @@ export function commitsBetween(repo: string, from: string | undefined, to: strin
 }
 
 export function fileAt(repo: string, sha: string, path: string): string | null {
-  try { return git(repo, ['show', `${sha}:${path}`]); } catch { return null; }
+  // Exact bytes: git() trims output, which would drop a file's final newline.
+  try { return execFileSync('git', ['show', `${sha}:${path}`], { cwd: repo, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }); } catch { return null; }
 }
 
 export function parentOf(repo: string, sha: string): string | null {

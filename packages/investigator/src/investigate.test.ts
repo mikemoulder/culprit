@@ -200,4 +200,23 @@ test('unknown release: the case is still worked, the gap is stated and confidenc
   assert.equal(report.outcome.causeConfidence, 'medium');
   assert.match(report.outcome.reasons.join('\n'), /no deploy record/);
 });
+
+test('a fix sent as search/replace edits is applied and verified like a whole-file fix', async () => {
+  const c = makeRepo({ rename: false });
+  const edit = "Guard null.\nEDIT: src/discounts.js\n<<<<<<< SEARCH\nexport function normalize(code) {\n=======\nexport function normalize(code) {\n  if (code == null) return null;\n>>>>>>> REPLACE\n";
+  const { report } = await run(c, { 'write fix': edit });
+  assert.equal(report.outcome.status, 'verified_fix', report.outcome.reasons.join('\n'));
+  assert.match(report.fix!.diff, /\+  if \(code == null\) return null;/);
+  assert.doesNotMatch(report.fix!.diff, /No newline at end of file/);
+});
+
+test('when every fix reply is unusable (truncated, no blocks, bad edits) the report says so instead of blaming paths', async () => {
+  const c = makeRepo({ rename: false });
+  const { report } = await run(c, { 'write fix': (k) => (k % 2 ? 'Here is the fix:\nFILE: src/discounts.js\n```js\nexport function normalize(code) {' : 'EDIT: src/discounts.js\n<<<<<<< SEARCH\nnot in the file\n=======\nx\n>>>>>>> REPLACE\n') });
+  const why = report.outcome.reasons.at(-1)!;
+  assert.equal(report.outcome.status, 'cause_confirmed');
+  assert.match(why, /no candidate fix was tested/i);
+  assert.match(why, /unusable/);
+  assert.doesNotMatch(why, /may not touch/);
+});
 });

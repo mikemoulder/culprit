@@ -52,3 +52,37 @@ export function checkFixPaths(paths: string[], allow: string[], exists: (p: stri
   }
   return out;
 }
+
+export interface Edit { search: string; replace: string }
+
+/**
+ * Search/replace edits, for files too large to resend whole:
+ *   EDIT: path
+ *   <<<<<<< SEARCH
+ *   exact existing lines
+ *   =======
+ *   replacement lines
+ *   >>>>>>> REPLACE
+ */
+export function parseEdits(reply: string): Record<string, Edit[]> {
+  const out: Record<string, Edit[]> = {};
+  const sections = reply.split(/(?:^|\n)#{0,3}\s*EDIT:\s*`?([^\s`]+)`?\s*\n/);
+  for (let i = 1; i < sections.length; i += 2) {
+    const path = sections[i];
+    const body = sections[i + 1].split(/\n#{0,3}\s*FILE:/)[0];
+    for (const m of body.matchAll(/<{7} SEARCH\n([\s\S]*?\n?)={7}\n([\s\S]*?\n?)>{7} REPLACE/g)) (out[path] ??= []).push({ search: m[1], replace: m[2] });
+  }
+  return out;
+}
+
+/** Apply edits in order; each search text must occur exactly once in the file as it stands. */
+export function applyEdits(content: string, edits: Edit[]): { content: string } | { error: string } {
+  let s = content;
+  for (const [i, e] of edits.entries()) {
+    if (!e.search) return { error: `edit ${i + 1} has an empty SEARCH` };
+    const n = s.split(e.search).length - 1;
+    if (n !== 1) return { error: n === 0 ? `edit ${i + 1}: SEARCH text not found` : `edit ${i + 1}: SEARCH text occurs ${n} times; include more surrounding lines` };
+    s = s.replace(e.search, () => e.replace);
+  }
+  return { content: s };
+}

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkFixPaths, fixAllowlist, safeRelPath } from './patch.js';
+import { checkFixPaths, fixAllowlist, safeRelPath, applyEdits, parseEdits } from './patch.js';
 import { Sandbox } from './sandbox.js';
 
 test('safeRelPath refuses paths that leave the repo', () => {
@@ -90,4 +90,23 @@ test('test processes get no secrets, and a hung test is killed with its children
     delete process.env.GITHUB_TOKEN_CANARY;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('EDIT blocks: search/replace edits parse per file and apply when each search text occurs exactly once', () => {
+  const reply = 'Guard the global lookup.\nEDIT: index.js\n<<<<<<< SEARCH\n    if (obj === global) {\n=======\n    if (typeof global !== "undefined" && obj === global) {\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nvar a = 1;\n=======\nvar a = 2;\n>>>>>>> REPLACE\n';
+  const edits = parseEdits(reply);
+  assert.deepEqual(Object.keys(edits), ['index.js']);
+  assert.equal(edits['index.js'].length, 2);
+  const src = 'var a = 1;\nfunction f(obj) {\n    if (obj === global) {\n        return 1;\n    }\n}\n';
+  const r = applyEdits(src, edits['index.js']);
+  assert.ok('content' in r);
+  assert.equal(r.content, 'var a = 2;\nfunction f(obj) {\n    if (typeof global !== "undefined" && obj === global) {\n        return 1;\n    }\n}\n');
+});
+
+test('EDIT blocks: a search text that is missing or occurs twice is refused with a reason', () => {
+  const missing = applyEdits('a\nb\n', [{ search: 'c\n', replace: 'd\n' }]);
+  assert.ok('error' in missing && /not found/.test(missing.error));
+  const twice = applyEdits('x\nx\n', [{ search: 'x\n', replace: 'y\n' }]);
+  assert.ok('error' in twice && /2 times/.test(twice.error));
+  assert.deepEqual(parseEdits('no edits here'), {});
 });

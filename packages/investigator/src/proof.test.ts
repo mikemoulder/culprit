@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearedBecause, decideOutcome, failureRelevance, legacyOutcome, normalizeEvents, normalizeReport, parseFailures, sameFailure, type Observations } from './proof.js';
+import { clearedBecause, countTests, decideOutcome, failureRelevance, legacyOutcome, normalizeEvents, normalizeReport, parseFailures, sameFailure, type Observations } from './proof.js';
 import type { InvestigationEvent, Report, TestRun } from './types.js';
 
 // TAP shaped like real node:test output.
@@ -200,4 +200,11 @@ test('sameFailure ignores differing values but not differing error kinds', () =>
   const b = run(B, 'deploy', false, tapFail('t', 'AssertionError', 'ERR_ASSERTION', 'got 2.25'));
   assert.ok(sameFailure(a, b));
   assert.ok(!sameFailure(a, run(B, 'deploy', false, tapFail('t', 'TypeError', 'ERR_TEST_FAILURE', 'x'))));
+});
+
+test('countTests adds up every TAP stream, e.g. a node:test repro file run by another runner inside the same suite', () => {
+  const mixed = 'TAP version 13\nok 1 - repro\n1..1\n# tests 1\n# pass 1\nTAP version 13\n# bigint\nok 1 - a\nok 2 - b\n1..2\n# tests 2\n# pass  2\n';
+  assert.equal(countTests(mixed), 3);
+  assert.equal(countTests('ok 1 - x\n1..1\n# tests 1\n'), 1);
+  assert.equal(countTests('not finished'), null);
 });

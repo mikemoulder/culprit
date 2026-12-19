@@ -41,10 +41,11 @@ export function passedTests(output: string): string[] {
   return [...output.matchAll(/^\s*ok \d+ - (.*?)(?:\s+#\s*(?:SKIP|TODO).*)?$/gm)].map((m) => m[1].trim());
 }
 
-/** The `# tests N` total, or null when the runner never got that far. */
+/** The `# tests N` totals of every TAP stream in the output (a suite can run node:test files under
+ *  another runner, which prints its own summary), or null when no runner got that far. */
 export function countTests(output: string): number | null {
-  const m = output.match(/^# tests (\d+)/m);
-  return m ? Number(m[1]) : null;
+  const all = [...output.matchAll(/^# tests (\d+)/gm)];
+  return all.length ? all.reduce((n, m) => n + Number(m[1]), 0) : null;
 }
 
 /** A run that did not produce a usable result is not evidence of anything. */

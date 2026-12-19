@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
 import { Llm, extractCode, hedged } from './llm.js';
-import { checkFixPaths, fixAllowlist } from './patch.js';
+import { applyEdits, checkFixPaths, fixAllowlist, parseEdits } from './patch.js';
 import { OUTCOME_LABEL, clearedBecause, decideOutcome, failureRelevance, isBrokenTest, messageCore, type ProductionError } from './proof.js';
 import { Sandbox, summarizeRun } from './sandbox.js';
 import { commitsBetween, fileAt, git, groupErrors, parentOf, readDeploys, readLogs, releaseStats } from './sources.js';
@@ -77,7 +77,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
 
   try {
     // 1. Gather ------------------------------------------------------------------
-    ctx = await step('gather', () => gather(alert), (c) => `${c.signatures.reduce((n, s) => n + s.count, 0)} errors in ${c.signatures.length} group(s), ${c.candidates.length} commit(s) since last healthy deploy ${c.lastGood?.shortSha ?? '(none)'}`);
+    ctx = await step('gather', () => gather(alert), (c) => `${c.signatures.reduce((n, s) => n + s.count, 0)} errors in ${c.signatures.length} group(s), ${c.candidates.length} commit(s) since the previous deploy ${c.lastGood?.shortSha ?? '(none)'}`);
     const c = ctx;
     if (opts.archiveDir) {
       const err = archiveRevision(repo, opts.archiveDir, alert.id, c.badDeploy.sha);
@@ -644,7 +644,7 @@ async function proposeFix(llm: LlmClient, sandbox: Sandbox, repo: string, headSh
   const baseline = sandbox.runSuite(sandbox.checkout(headSha, 'baseline'), { label: 'full suite on failing deploy (baseline)', sha: headSha, role: 'baseline_suite' }).then(record);
   const current = sourceContext(repo, headSha, allow);
   let feedback = '';
-  let modelError: string | undefined, modelFailures = 0, ran = 0, rejected = 0;
+  let modelError: string | undefined, modelFailures = 0, ran = 0, rejected = 0, unusable = 0;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const prompt = `Production error: ${sig.name}${sig.code ? ` [${sig.code}]` : ''}: ${sig.message}
 
@@ -659,11 +659,18 @@ Current source (production HEAD ${head7}):${current}
 
 You may change only these files: ${allow.join(', ')}. You may add a new file next to them. Tests, package.json and test configuration must not change.
 ${feedback}
-First write 1-2 sentences explaining the fix. Then give the COMPLETE new content of each file you change, each as:
+First write 1-2 sentences explaining the fix. Then, for each file you change, EITHER give its COMPLETE new content:
 FILE: path/to/file
 \`\`\`js
 ...full file...
-\`\`\``;
+\`\`\`
+OR, for a long file (over ~150 lines), give exact search/replace edits. Each SEARCH must copy existing lines exactly and occur once in the file:
+EDIT: path/to/file
+<<<<<<< SEARCH
+existing lines
+=======
+replacement lines
+>>>>>>> REPLACE`;
     const result = await hedged(async (signal, lane) => {
       const reply = await llm.chat({
         signal,
@@ -675,13 +682,22 @@ FILE: path/to/file
       }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw err; });
       if (signal.aborted) return null;
       const files = parseFiles(reply);
+      const edits = parseEdits(reply);
+      for (const [p, list] of Object.entries(edits)) {
+        if (p in files) continue; // a whole file wins over edits to it
+        const before = tracked.has(p) ? fileAt(repo, headSha, p) : null;
+        if (before === null) { unusable++; feedback = `\nYour previous EDIT for ${p} names a file that does not exist; use FILE for new files.`; return null; }
+        const applied = applyEdits(before, list);
+        if ('error' in applied) { unusable++; feedback = `\nYour previous EDIT for ${p} could not be applied: ${applied.error}. Copy the SEARCH lines exactly from the current source.`; return null; }
+        files[p] = applied.content;
+      }
       const check = checkFixPaths(Object.keys(files), allow, (p) => tracked.has(p));
       if (check.rejected.length) {
         rejected++;
         feedback = `\nYour previous fix was rejected without running it, because it changed ${check.rejected.map((r) => `${r.path} (${r.why})`).join('; ')}. Change only: ${allow.join(', ')}.`;
         return null;
       }
-      if (!check.ok.length) { feedback = '\nYour previous reply had no FILE blocks in the required format.'; return null; }
+      if (!check.ok.length) { unusable++; feedback = '\nYour previous reply had no complete FILE or EDIT blocks (it may have been cut off). For a long file, send EDIT blocks instead of the whole file.'; return null; }
       const dir = sandbox.checkout(headSha, `fix${attempt}-${lane}`);
       for (const p of check.ok) sandbox.write(dir, p, files[p]);
       sandbox.write(dir, repro.path, repro.code);
@@ -695,7 +711,7 @@ FILE: path/to/file
       emit({ type: 'test_run', run: suiteRun });
       if (reproRun.passed && suiteRun.passed) {
         const diff = sandbox.exportPatch(dir, check.ok);
-        const summary = reply.split('FILE:')[0].trim().split('\n').filter(Boolean).slice(0, 3).join(' ');
+        const summary = reply.split(/(?:^|\n)#{0,3}\s*(?:FILE|EDIT):/)[0].trim().split('\n').filter(Boolean).slice(0, 3).join(' ');
         return { diff, summary, files: check.ok };
       }
       feedback = `\nYour previous fix did not pass.${!reproRun.passed ? `\nRepro test output:\n${summarizeRun(reproRun, 1500)}` : ''}${!suiteRun.passed ? `\nExisting suite output:\n${summarizeRun(suiteRun, 1500)}` : ''}`;
@@ -721,10 +737,17 @@ FILE: path/to/file
     return { fix: { ...result, treeHash }, note: '' };
   }
   await baseline;
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
-  if (!ran && !rejected && modelError) return { note: `The model was unavailable while writing a fix (${modelError}); no candidate fix was tested.` };
-  if (!ran) return { note: `No candidate fix was tested: ${plural(rejected, 'candidate')} changed files a fix may not touch${modelFailures ? `, and the model failed ${plural(modelFailures, 'time')} (${modelError})` : ''}.` };
-  return { note: `${plural(ran, 'candidate fix')} ran and none passed both the repro test and the full suite${rejected ? `; ${rejected} more ${rejected === 1 ? 'was' : 'were'} rejected before running` : ''}${modelFailures ? `; the model failed ${plural(modelFailures, 'time')} (${modelError})` : ''}.` };
+  const plural = (n: number, w: string) => `${n} ${n === 1 ? w : w.endsWith('y') ? `${w.slice(0, -1)}ies` : `${w}s`}`;
+  if (!ran && !rejected && !unusable && modelError) return { note: `The model was unavailable while writing a fix (${modelError}); no candidate fix was tested.` };
+  if (!ran) {
+    const why = [
+      rejected && `${plural(rejected, 'candidate')} changed files a fix may not touch`,
+      unusable && `${plural(unusable, 'reply')} ${unusable === 1 ? 'was' : 'were'} unusable (cut off, without complete FILE or EDIT blocks, or with edits that did not match the source)`,
+      modelFailures && `the model failed ${plural(modelFailures, 'time')} (${modelError})`,
+    ].filter(Boolean).join('; ');
+    return { note: `No candidate fix was tested: ${why || 'no attempt produced a candidate'}.` };
+  }
+  return { note: `${plural(ran, 'candidate fix')} ran and none passed both the repro test and the full suite${rejected ? `; ${rejected} more ${rejected === 1 ? 'was' : 'were'} rejected before running` : ''}${unusable ? `; ${plural(unusable, 'reply')} ${unusable === 1 ? 'was' : 'were'} unusable` : ''}${modelFailures ? `; the model failed ${plural(modelFailures, 'time')} (${modelError})` : ''}.` };
 }
 
 const s7 = (sha?: string) => sha?.slice(0, 7) ?? '';
