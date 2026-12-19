@@ -26,7 +26,38 @@ export function githubToken(): string | null {
   try { return execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { return null; }
 }
 
-/** Why a PR cannot be opened for this report, or null when it can. Reads only the outcome. */
+export interface RemoteHead { branch: string; head: string }
+
+/**
+ * Can a branch from `deploySha` become a PR against the remote's default branch? Only if they share
+ * history: reseeding the demo rewrites the mirror's history, so a case from an earlier seed cannot.
+ */
+export function historyBlocker(repoPath: string, deploySha: string, remote: RemoteHead | null): string | null {
+  if (!remote) return 'Could not read origin\'s default branch to check that the fix shares its history.';
+  const has = (sha: string) => { try { git(repoPath, ['cat-file', '-e', `${sha}^{commit}`]); return true; } catch { return false; } };
+  if (!has(remote.head)) return `origin/${remote.branch} is at ${remote.head.slice(0, 7)}, which is not in the local repository; fetch it before opening a PR.`;
+  try { git(repoPath, ['merge-base', deploySha, remote.head]); return null; } catch {
+    return `The failing deploy ${deploySha.slice(0, 7)} shares no history with origin/${remote.branch} (${remote.head.slice(0, 7)}): the remote's history was rewritten after this case (a demo reseed does this), so GitHub could not open a PR from it. Run the incident again to get a case that can.`;
+  }
+}
+
+const remoteCache = new Map<string, { at: number; value: RemoteHead | null }>();
+/** origin's default branch and head, from `git ls-remote` (cached for a minute). */
+export function remoteHead(repoPath: string): RemoteHead | null {
+  const hit = remoteCache.get(repoPath);
+  if (hit && Date.now() - hit.at < 60_000) return hit.value;
+  let value: RemoteHead | null = null;
+  try {
+    const out = execFileSync('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: repoPath, encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const branch = out.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1];
+    const head = out.match(/^([0-9a-f]{40})\s+HEAD$/m)?.[1];
+    if (branch && head) value = { branch, head };
+  } catch { /* unreachable: reported by historyBlocker */ }
+  remoteCache.set(repoPath, { at: Date.now(), value });
+  return value;
+}
+
+/** Why a PR cannot be opened for this report, or null when it can. */
 export function prBlocker(repoPath: string, report?: Report, archive?: string): string | null {
   if (!report) return 'The investigation has not finished.';
   const o = report.outcome;
@@ -36,7 +67,9 @@ export function prBlocker(repoPath: string, report?: Report, archive?: string): 
   if (!revisionWhere(repoPath, archive, report.deploySha)) return `The failing deploy ${report.deploySha.slice(0, 7)} is no longer in the local repository${archive ? ' or the incident archive' : ''}.`;
   if (!githubRemote(repoPath)) return 'This repository has no GitHub remote named origin.';
   if (!githubToken()) return 'No GitHub token: set GITHUB_TOKEN or sign in with `gh auth login`.';
-  return null;
+  // A revision kept only in the archive is restored (a local fetch) so its history can be compared.
+  if (archive && revisionWhere(repoPath, archive, report.deploySha) === 'archive' && !restoreRevision(repoPath, archive, report.deploySha)) return `Could not restore ${report.deploySha.slice(0, 7)} from the incident archive.`;
+  return historyBlocker(repoPath, report.deploySha, remoteHead(repoPath));
 }
 
 async function api<T>(token: string, method: string, path: string, body?: unknown): Promise<T> {
@@ -133,6 +166,10 @@ export async function openFixPr(repoPath: string, r: Report, workRoot: string, a
   if (existing[0]) return { url: existing[0].html_url, number: existing[0].number, branch, created: false };
 
   const meta = await api<{ default_branch: string }>(token, 'GET', `/repos/${gh.owner}/${gh.name}`);
+  // Check shared history against what the remote has right now, not the cached answer.
+  git(repoPath, ['fetch', '-q', 'origin', `refs/heads/${meta.default_branch}`]);
+  const shared = historyBlocker(repoPath, r.deploySha!, { branch: meta.default_branch, head: git(repoPath, ['rev-parse', 'FETCH_HEAD']) });
+  if (shared) throw new Error(shared);
   const dir = join(workRoot, `pr-${r.alertId}`);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dirname(dir), { recursive: true });
