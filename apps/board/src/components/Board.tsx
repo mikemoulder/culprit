@@ -501,9 +501,9 @@ export function Board({ s, summary, onBack }: { s: BoardState; summary?: Summary
   return (
     <div className={`app ${s.live ? 'is-live' : ''}`}>
       <Topbar s={s} onBack={onBack} />
-      {s.disconnected && !s.report && (
-        <div className="conn tone-human" role="status"><Icon m="offline" /> Lost connection to the Culprit server. Retrying; the investigation keeps running on the server.</div>
-      )}
+      <div role="status">{s.disconnected && !s.report && (
+        <div className="conn tone-human"><Icon m="offline" /> Lost connection to the Culprit server. Retrying; the investigation keeps running on the server.</div>
+      )}</div>
       <main className="main">
         <div className="case-col">
           {s.report ? <Verdict s={s} summary={summary} /> : s.ended ? <Stopped s={s} /> : <Progress s={s} />}
