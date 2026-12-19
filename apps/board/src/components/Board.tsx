@@ -487,7 +487,7 @@ function Strip({ s }: { s: BoardState }) {
           </li>
         ))}
       </ul>
-      {s.calls.length > 0 && <span className="totals"><span className="mono">{s.calls.length}</span> calls · <span className="mono">{tokens.toLocaleString()}</span> tokens out</span>}
+      {s.calls.length > 0 && <span className="totals"><span className="mono">{s.calls.length}</span> {s.calls.length === 1 ? 'call' : 'calls'} · <span className="mono">{tokens.toLocaleString()}</span> tokens out</span>}
       <button className="btn" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls="activity" disabled={s.calls.length === 0}>Details</button>
     </footer>
   );

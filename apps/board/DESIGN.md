@@ -104,11 +104,14 @@ Sentence case, no uppercase labels, no eyebrows, no em dashes.
 ## 7. Motion
 Only to explain a state change the user is watching, and only on a case that was running when it
 was opened (or a replay). A finished case renders its final state at once.
-- A cause changing status: its mark swaps with a 200 ms scale/opacity, and it settles into its
-  group with a 220 ms rise.
-- A proof-rail node resolving: the node's mark pops in (240 ms) when its run lands.
-- The verdict arriving: 320 ms rise. Events already arrive in the order guilty node, fix, verdict.
-- `transform` and `opacity` only, every animation under 400 ms, no library, no added delays.
+- A cause changing status: the row is re-keyed by status, so it rises into its new group (260 ms)
+  and its mark settles with a scale/opacity (260 ms).
+- A proof-rail node resolving: its mark settles when its run lands (280 ms; 360 ms for the
+  failing node, so the guilty commit reads as the heavier event).
+- The verdict arriving: 320 ms rise, the guilty SHA settles inside it, and the diff rises with a
+  120 ms offset so the eye goes to the commit first, then the fix. That offset is the only delay;
+  it orders two things arriving together and never holds back a result.
+- `transform` and `opacity` only, every animation under 400 ms, no library.
   The only loop is the running spinner. `prefers-reduced-motion` removes all of it.
 The timer shows the real elapsed time and stops at the recorded duration.
 
@@ -116,9 +119,30 @@ The timer shows the real elapsed time and stops at the recorded duration.
 Idle lobby · empty history · running · fix verified · cause confirmed without a fix · likely
 cause, not proven · inconclusive with reason and next checks · stopped (model or sandbox failure,
 with the error) · server disconnected · long commit titles (wrap, never truncate in the verdict).
-Keyboard: every control reachable by Tab with a visible focus ring; the runs list and the routing
-details are native `<details>`; Escape closes the routing details.
+Keyboard: every control reachable by Tab with a visible focus ring; arrow keys move between
+scenarios; the runs list and "why" are native `<details>`; the routing details panel opens with
+Enter and closes with Escape; code boxes and the reasoning column take focus so they scroll by key.
 
 ## 9. Critique log
 Rounds 1–2 (2026-12-18, monochrome direction): 23/30, then 27/30; responsive was left at 1 by
 decision (min-width 1200). Superseded by Brief 4; new rounds below.
+
+Round 3 (2026-12-19, after the layout, motion and responsive commits). Shots at 1440, 1024, 768,
+390 of the lobby, a running case, a verified case, a refusal and a cause confirmed without a fix.
+- Weakest screen: running at 1440. The routing footer was missing: with no disconnect banner the
+  main area fell into the banner's auto grid row and pushed the footer below the window. Fixed by
+  keeping the banner slot; footer bottom measured at 900 of 900 and 768 of 768.
+- Verified at 1440: actions beside the verdict squeezed the title into a narrow column and the
+  diff sat below the fold. Actions moved under the verdict text, rail tightened; the diff now
+  starts at about 760 px of 900.
+- Phone: the diff's file header scrolled away with long lines, hiding the +/- counts; moved out
+  of the scroll box. The portrait sat alone on a row; now beside the outcome.
+- Horizontal overflow at 768 and 390 (the app grid sized to the diff's longest line): fixed with
+  a `minmax(0, 1fr)` column; measured 0 px overflow on the lobby and three cases at all 4 widths.
+
+Round 4 (taste skill look check, dashboard kind). Lobby: no findings. Verified board: one, the
+disclosures' tap area at 390/320; now 44 px tall on phones. Reduced motion shows the final state.
+Live checks: a verified case (16.0 s), a refusal (6.4 s) and a second verified case (24.7 s)
+watched from the click to the verdict; the timer never ran backwards, ended on the server's
+recorded duration, the verdict never showed while the server still reported running, and the
+console had no errors.
