@@ -12,11 +12,13 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { correctLegacyEvidence, investigate, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
+import { archiveRevision, correctLegacyEvidence, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
 const DIST = join(ROOT, 'apps/board/dist');
+// Incident revisions live here, outside .culprit/demo, so a demo reset cannot delete them.
+const ARCHIVE = join(ROOT, '.culprit/archive.git');
 const PORT = Number(process.env.PORT ?? 4300);
 mkdirSync(DATA, { recursive: true });
 
@@ -48,6 +50,9 @@ for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
       const r = inv.report;
       r.hypotheses = r.hypotheses.map((h) => correctLegacyEvidence(h, r, inv.events));
     }
+    // Keep what is still available: a case saved before the archive existed is archived on first load.
+    const d = inv.report?.deploySha;
+    if (d && revisionWhere(inv.alert.repo, ARCHIVE, d) === 'repo') archiveRevision(inv.alert.repo, ARCHIVE, inv.id, d);
     investigations.set(inv.id, inv);
   } catch {}
 }
@@ -77,7 +82,7 @@ const summary = (i: Investigation) => {
     ] : [],
     github: gh ? `${gh.owner}/${gh.name}` : null,
     pr: i.pr ?? null,
-    prBlocker: r ? prBlocker(i.alert.repo, r) : null,
+    prBlocker: r ? prBlocker(i.alert.repo, r, ARCHIVE) : null,
   };
 };
 const prInFlight = new Map<string, Promise<PrResult>>();
@@ -96,7 +101,7 @@ function startInvestigation(alert: Alert): Investigation {
     for (const res of watchers.get(inv.id) ?? []) sse(res, 'event', stamped);
   };
 
-  investigate(alert, emit)
+  investigate(alert, emit, { archiveDir: ARCHIVE })
     .then((report) => { inv.report = report; inv.status = 'done'; })
     .catch((err: Error) => { inv.error = err.message; inv.status = 'failed'; console.error(`[${inv.id}]`, err); })
     .finally(() => {
@@ -166,10 +171,10 @@ const server = createServer(async (req, res) => {
       const inv = investigations.get(pm[1]);
       if (!inv) return json(res, 404, { error: 'not found' });
       if (inv.pr) return json(res, 200, inv.pr);
-      const blocker = prBlocker(inv.alert.repo, inv.report);
+      const blocker = prBlocker(inv.alert.repo, inv.report, ARCHIVE);
       if (blocker) return json(res, 409, { error: blocker });
       // One PR per investigation, even if the button is clicked twice.
-      const job = prInFlight.get(inv.id) ?? openFixPr(inv.alert.repo, inv.report!, join(ROOT, '.culprit/work'));
+      const job = prInFlight.get(inv.id) ?? openFixPr(inv.alert.repo, inv.report!, join(ROOT, '.culprit/work'), ARCHIVE);
       prInFlight.set(inv.id, job);
       try {
         inv.pr = await job;

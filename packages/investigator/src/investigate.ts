@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
 import { Llm, extractCode, hedged } from './llm.js';
 import { checkFixPaths, fixAllowlist } from './patch.js';
@@ -17,6 +18,8 @@ export interface InvestigateOptions {
   llm?: LlmClient;
   /** Per-run timeout for a single test file, in ms. */
   testTimeoutMs?: number;
+  /** Bare repo where each incident's deploy revision is kept, safe from resets of the checkout. */
+  archiveDir?: string;
   /** Override every hedge delay (tests use 0 to start both lanes at once). */
   hedgeMs?: number;
 }
@@ -70,6 +73,10 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     // 1. Gather ------------------------------------------------------------------
     ctx = await step('gather', () => gather(alert), (c) => `${c.signatures.reduce((n, s) => n + s.count, 0)} errors in ${c.signatures.length} group(s), ${c.candidates.length} commit(s) since last healthy deploy ${c.lastGood?.shortSha ?? '(none)'}`);
     const c = ctx;
+    if (opts.archiveDir) {
+      const err = archiveRevision(repo, opts.archiveDir, alert.id, c.badDeploy.sha);
+      if (err) console.warn(`[${alert.id}] could not archive ${c.badDeploy.shortSha}: ${err}`);
+    }
     emit({ type: 'signatures', items: c.signatures });
     const sig = c.signatures[0];
     if (!sig) {

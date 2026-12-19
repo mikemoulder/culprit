@@ -55,7 +55,7 @@ if (!alert) {
   process.exit(1);
 }
 console.log(`${c.bold}Culprit${c.reset} investigating ${c.red}${alert.title}${c.reset} (${alert.id}, release ${alert.release})\n`);
-const report = await investigate(alert, print, { keepSandboxes: keep });
+const report = await investigate(alert, print, { keepSandboxes: keep, archiveDir: join(ROOT, '.culprit/archive.git') });
 
 const o = report.outcome;
 const tone = o.status === 'verified_fix' || o.status === 'cause_confirmed' ? c.green : o.status === 'correlated' ? c.yellow : c.red;

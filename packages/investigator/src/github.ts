@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { restoreRevision, revisionWhere } from './archive.js';
 import { OUTCOME_LABEL } from './proof.js';
 import { git } from './sources.js';
 import type { Report } from './types.js';
@@ -26,13 +27,13 @@ export function githubToken(): string | null {
 }
 
 /** Why a PR cannot be opened for this report, or null when it can. Reads only the outcome. */
-export function prBlocker(repoPath: string, report?: Report): string | null {
+export function prBlocker(repoPath: string, report?: Report, archive?: string): string | null {
   if (!report) return 'The investigation has not finished.';
   const o = report.outcome;
   if (!o || o.status !== 'verified_fix') return `Only a verified fix can become a PR. This case is "${o ? OUTCOME_LABEL[o.status] : 'unknown'}"${o?.reasons.at(-1) ? `: ${o.reasons.at(-1)}` : '.'}`;
   if (!o.fixCheck?.treeHash || !report.fix || !report.reproTest) return 'The verified tree is missing from the report.';
   if (!report.deploySha) return 'The failing deploy is unknown.';
-  try { git(repoPath, ['cat-file', '-e', `${report.deploySha}^{commit}`]); } catch { return `The failing deploy ${report.deploySha.slice(0, 7)} is no longer in the local repository.`; }
+  if (!revisionWhere(repoPath, archive, report.deploySha)) return `The failing deploy ${report.deploySha.slice(0, 7)} is no longer in the local repository${archive ? ' or the incident archive' : ''}.`;
   if (!githubRemote(repoPath)) return 'This repository has no GitHub remote named origin.';
   if (!githubToken()) return 'No GitHub token: set GITHUB_TOKEN or sign in with `gh auth login`.';
   return null;
@@ -119,9 +120,10 @@ export function buildPrTree(dir: string, r: Report): string {
   return git(dir, ['write-tree']);
 }
 
-export async function openFixPr(repoPath: string, r: Report, workRoot: string): Promise<PrResult> {
-  const blocker = prBlocker(repoPath, r);
+export async function openFixPr(repoPath: string, r: Report, workRoot: string, archive?: string): Promise<PrResult> {
+  const blocker = prBlocker(repoPath, r, archive);
   if (blocker) throw new Error(blocker);
+  if (archive && !restoreRevision(repoPath, archive, r.deploySha!)) throw new Error(`Could not restore ${r.deploySha!.slice(0, 7)} from the incident archive.`);
   const gh = githubRemote(repoPath)!;
   const token = githubToken()!;
   const expected = r.outcome.fixCheck!.treeHash;
