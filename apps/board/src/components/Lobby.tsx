@@ -5,12 +5,14 @@ import { OUTCOME_LABEL, type Summary } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
 
-// Demo incidents. Each is a realistic bad commit that passes the shop's CI and breaks production.
+// Demo incidents. Four are a realistic bad commit that passes the shop's CI and breaks production; in the
+// fifth no commit is guilty, and the right answer is to say so.
 const SCENARIOS = [
   { id: 'rounding', title: 'Rounding refactor', note: 'Prices move to float dollars. The payment gateway rejects every checkout.' },
   { id: 'currency', title: 'Config change', note: 'A currency override ships with a lowercase default.' },
-  { id: 'discount-null', title: 'Partial outage', note: 'A null discount code from mobile crashes one checkout in seven.' },
+  { id: 'discount-null', title: 'Null discount code', note: 'A null discount code from mobile crashes one checkout in seven.' },
   { id: 'red-herring', title: 'Two commits, one culprit', note: 'A catalog rename ships beside the real bug.' },
+  { id: 'payment-outage', title: 'Payment provider outage', note: 'The provider fails as a harmless deploy ships. No commit is guilty.' },
 ] as const;
 
 const secs = (ms?: number) => (ms ? `${(ms / 1000).toFixed(1)} s` : '');
