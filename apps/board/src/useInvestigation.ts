@@ -30,17 +30,22 @@ export interface BoardState {
   ended?: { status: string; error?: string };
   /** ms since the investigation started, of the latest event applied */
   lastAt: number;
+  /** The case was running (or replaying) when it was opened: only then do state changes animate. */
+  live: boolean;
+  /** The event stream dropped; EventSource retries on its own. */
+  disconnected: boolean;
 }
 
 type Stamped = InvestigationEvent & { at: number };
-type Action = { type: 'reset' } | { type: 'meta'; meta: Summary } | { type: 'event'; e: Stamped } | { type: 'end'; status: string; error?: string };
+type Action = { type: 'reset' } | { type: 'conn'; ok: boolean } | { type: 'meta'; meta: Summary } | { type: 'event'; e: Stamped } | { type: 'end'; status: string; error?: string };
 
-const initial: BoardState = { steps: {}, stepTimes: {}, signatures: [], timeline: [], hypotheses: [], runs: [], calls: [], lastAt: 0 };
+const initial: BoardState = { steps: {}, stepTimes: {}, signatures: [], timeline: [], hypotheses: [], runs: [], calls: [], lastAt: 0, live: false, disconnected: false };
 
 function reduce(s: BoardState, a: Action): BoardState {
   if (a.type === 'reset') return initial;
-  if (a.type === 'meta') return { ...s, meta: a.meta };
-  if (a.type === 'end') return { ...s, ended: { status: a.status, error: a.error } };
+  if (a.type === 'conn') return s.disconnected === !a.ok ? s : { ...s, disconnected: !a.ok };
+  if (a.type === 'meta') return { ...s, meta: a.meta, live: s.meta ? s.live : a.meta.status === 'running' };
+  if (a.type === 'end') return { ...s, ended: { status: a.status, error: a.error }, disconnected: false };
   const e = a.e;
   const next = { ...s, lastAt: Math.max(s.lastAt, e.at) };
   switch (e.type) {
@@ -85,6 +90,8 @@ export function useInvestigation(id: string | null, replay = false) {
       const delay = Math.max(0, e.at - (performance.now() - t0));
       timers.push(window.setTimeout(() => dispatch({ type: 'event', e }), delay));
     });
+    src.onerror = () => { if (src.readyState !== EventSource.CLOSED) dispatch({ type: 'conn', ok: false }); };
+    src.onopen = () => dispatch({ type: 'conn', ok: true });
     src.addEventListener('end', (m) => {
       const { status, error } = JSON.parse((m as MessageEvent).data);
       src.close();
