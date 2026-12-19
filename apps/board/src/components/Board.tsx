@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CodeBlock, DiffBlock } from './Code';
-import { Icon, stateLook, type Meaning, type Tone } from './icons';
+import { Icon, KIND_ICON, stateLook, type Meaning, type Tone } from './icons';
 import { portrait, initials } from '../people';
 import { STEPS, useNow, type BoardState } from '../useInvestigation';
 import { activityByStep } from '../../../../packages/investigator/src/activity';
@@ -38,6 +38,23 @@ function firstFailure(out: string): { test: string; name?: string; message?: str
   return { test, name, message };
 }
 
+/** A disclosure with one Lucide chevron that turns when opened. */
+function Disclosure({ label, open, className, children }: { label: string; open?: boolean; className?: string; children: React.ReactNode }) {
+  return (
+    <details className={`disclosure ${className ?? ''}`} open={open}>
+      <summary><Icon m="disclose" className="chev" />{label}</summary>
+      <div className="disclosure-body">{children}</div>
+    </details>
+  );
+}
+
+/** The server's reason a PR cannot be opened, in words a user acts on. */
+function prNote(blocker: string) {
+  if (/no GitHub remote/i.test(blocker)) return 'Connect a GitHub remote named origin to open a pull request.';
+  if (/No GitHub token/i.test(blocker)) return 'Sign in to GitHub (set GITHUB_TOKEN or run gh auth login) to open a pull request.';
+  return blocker;
+}
+
 function caseState(s: BoardState): { key: Parameters<typeof stateLook>[0]; label: string } {
   if (s.report) return { key: s.report.outcome.status, label: OUTCOME_LABEL[s.report.outcome.status] };
   if (s.ended) return { key: 'stopped', label: 'Stopped' };
@@ -59,7 +76,7 @@ function Topbar({ s, onBack }: { s: BoardState; onBack: () => void }) {
       <div className="crumbs"><span>/</span><b>{s.meta?.alert.service ?? '…'}</b><span>/</span><b>{s.meta?.alert.env ?? ''}</b></div>
       <div className="incident-title" title={s.meta?.alert.title}>{s.meta?.alert.title ?? 'Loading incident'}</div>
       <div className="spacer" />
-      <div className={`live tone-${look.tone}`}><Icon m={look.icon} /> {st.label}</div>
+      <div className={`live tone-${look.tone} ${running ? '' : 'settled'}`}><Icon m={look.icon} /> {st.label}</div>
       <div className="timer-label">{running ? 'Elapsed' : s.report?.outcome.status === 'verified_fix' ? 'Time to verified fix' : 'Investigation time'}</div>
       <div className="timer" aria-live="off">{fmtElapsed(elapsed)}</div>
     </header>
@@ -106,13 +123,14 @@ function Progress({ s }: { s: BoardState }) {
 }
 
 function Stopped({ s }: { s: BoardState }) {
+  const failedStep = STEPS.find((st) => s.steps[st.id]?.status === 'failed');
   return (
     <section className="verdict" aria-label="Verdict">
       <div className="verdict-top">
         <span className="verdict-mark tone-human"><Icon m="stopped" size="l" /></span>
         <div className="verdict-main">
           <p className="verdict-state tone-human"><Icon m="stopped" /> Stopped</p>
-          <h1 className="verdict-title">The investigation stopped before an outcome</h1>
+          <h1 className="verdict-title">{failedStep ? `Stopped during ${failedStep.label.toLowerCase()}` : 'The investigation stopped before an outcome'}</h1>
           <p className="verdict-cause">{s.ended?.error || 'No reason was recorded.'}</p>
           <p className="verdict-note left">What it established before stopping is shown below. Nothing here is a verdict.</p>
         </div>
@@ -133,6 +151,7 @@ function Verdict({ s, summary }: { s: BoardState; summary?: Summary }) {
   const verified = o.fixReadiness === 'verified';
   const look = stateLook(o.status);
   const failing = s.signatures[0];
+  const blocker = pr.url ? null : summary?.prBlocker ?? null;
   const openPr = async () => {
     setPr({ busy: true });
     try {
@@ -164,46 +183,53 @@ function Verdict({ s, summary }: { s: BoardState; summary?: Summary }) {
         <div className="verdict-main">
           <p className="verdict-facts">
             <span className={`verdict-state tone-${look.tone}`}><Icon m={look.icon} /> {OUTCOME_LABEL[o.status]}</span>
+            {r.suspectAuthor && sha && <span>{confirmed ? 'commit by' : 'suspect commit by'} <strong>{r.suspectAuthor}</strong></span>}
             {sha && <span>cause confidence <strong>{o.causeConfidence}</strong></span>}
             {failing && <span><strong className="mono">{failing.count}</strong> failed requests</span>}
             <span><strong className="mono">{secs(r.durationMs)}</strong> {verified ? 'to verified fix' : 'investigation'}</span>
           </p>
           <h1 className="verdict-title">
             {sha && !confirmed && <span className="muted">Suspected: </span>}
-            {sha && <span className="sha">{short(sha)}</span>}
-            {sha ? r.suspectSubject : 'No commit confirmed as the cause'}
+            {sha && <span className={`sha ${confirmed ? '' : 'suspected'}`}>{short(sha)}</span>}
+            {sha ? r.suspectSubject : 'No cause confirmed'}
           </h1>
-          {r.suspectAuthor && sha && <p className="verdict-by">{confirmed ? 'Commit by' : 'Suspect commit by'} <strong>{r.suspectAuthor}</strong></p>}
-          <p className="verdict-cause">{r.rootCause}</p>
+          <p className="verdict-lead">{sha ? o.headline : <>{o.reasons[0]}{o.leading && <> Leading explanation, not proven: {o.leading.title.charAt(0).toLowerCase() + o.leading.title.slice(1)}.</>}</>}</p>
           {o.nextChecks?.length ? (
             <div className="next">
               <h2><Icon m="checkNext" size="m" /> Check next</h2>
               <ol>{o.nextChecks.map((x, i) => <li key={i}>{x}</li>)}</ol>
             </div>
           ) : null}
-          <details className="why" open={!confirmed}>
-            <summary>Why Culprit says this</summary>
-            <ul>{o.reasons.map((x, i) => <li key={i}>{x}</li>)}</ul>
-          </details>
         </div>
         <div className="verdict-side">
           <div className="verdict-actions">
-            <button className="btn lg icon" onClick={download} aria-label="Download evidence bundle" title="Download evidence bundle: postmortem, manifest, proof runs, patch and verify.sh"><Icon m="download" /></button>
+            {verified && (prUrl ? (
+              <a className="btn lg primary" href={prUrl} target="_blank" rel="noreferrer"><Icon m="pr" /> View PR #{prNumber} <Icon m="external" /></a>
+            ) : !blocker ? (
+              <button className="btn lg primary" onClick={openPr} disabled={pr.busy}><Icon m={pr.busy ? 'running' : 'pr'} /> {pr.busy ? 'Opening PR' : 'Open fix PR'}</button>
+            ) : null)}
             {verified && (
-              <button className="btn lg" onClick={copyPatch} aria-live="polite">
+              <button className={`btn lg ${blocker && !prUrl ? 'primary' : ''}`} onClick={copyPatch} aria-live="polite">
                 <Icon m={copied ? 'evidenceFor' : 'copy'} /> {copied ? 'Copied' : 'Copy patch'}
               </button>
             )}
-            {verified && (prUrl ? (
-              <a className="btn lg primary" href={prUrl} target="_blank" rel="noreferrer"><Icon m="pr" /> View PR #{prNumber} <Icon m="external" /></a>
-            ) : (
-              <button className="btn lg primary" onClick={openPr} disabled={pr.busy || Boolean(summary?.prBlocker)} aria-describedby={summary?.prBlocker ? 'pr-note' : undefined}>
-                <Icon m={pr.busy ? 'running' : 'pr'} /> {pr.busy ? 'Opening PR' : 'Open fix PR'}
-              </button>
-            ))}
+            <button className="btn lg" onClick={download} title="Postmortem, manifest, every proof run, the patch and verify.sh"><Icon m="download" /> Download case file</button>
+            {verified && blocker && !prUrl && (
+              <button className="btn lg quiet" disabled aria-describedby="pr-note"><Icon m="pr" /> Open fix PR</button>
+            )}
           </div>
-          {(pr.error || (summary?.prBlocker && verified)) && <p className="verdict-note" id="pr-note" role={pr.error ? 'alert' : undefined}>{pr.error ?? summary?.prBlocker}</p>}
+          {pr.error && <p className="verdict-note" role="alert">{pr.error}</p>}
+          {verified && blocker && !prUrl && <p className="verdict-note" id="pr-note">{prNote(blocker)}</p>}
           {prUrl && <p className="verdict-note">Branch pushed to {summary?.github}. Nothing is merged until you review it.</p>}
+          <div className="disclosures">
+            <Disclosure label="Why Culprit says this" open={!confirmed && !o.nextChecks?.length}>
+              <ul>{o.reasons.map((x, i) => <li key={i}>{x}</li>)}</ul>
+            </Disclosure>
+            <Disclosure label={r.rootCauseDeterministic ? 'Summary' : "Model's summary"}>
+              <p>{r.rootCause}</p>
+              <p className="faint">{r.rootCauseDeterministic ? 'Written from the recorded facts; the model was unavailable.' : 'Written by the model from the recorded facts. The outcome above is what Culprit proved; this text is phrasing, not proof.'}</p>
+            </Disclosure>
+          </div>
         </div>
       </div>
     </section>
@@ -214,17 +240,18 @@ function Verdict({ s, summary }: { s: BoardState; summary?: Summary }) {
 /** The latest run for a role. Reports saved before roles existed are matched by label. */
 function findRun(runs: TestRun[], role: RunRole, legacyLabel: string) { return runs.filter((r) => (r.role ? r.role === role : r.label === legacyLabel)).at(-1); }
 
-type NodeState = 'wait' | 'running' | 'pass' | 'fail' | 'skipped';
+type NodeState = 'wait' | 'waiting' | 'pass' | 'fail' | 'skipped';
 function RailNode({ role, sha, state, face, expect }: { role: string; sha?: string; state: NodeState; face?: string; expect: 'pass' | 'fail' }) {
-  const word = state === 'pass' ? 'Passes' : state === 'fail' ? 'Fails' : state === 'running' ? 'Running' : state === 'skipped' ? 'Not run' : expect === 'fail' ? 'Should fail' : 'Should pass';
-  const icon: Meaning = state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : state === 'running' ? 'running' : 'commit';
-  const tone: Tone = state === 'pass' ? 'pass' : state === 'fail' ? 'fail' : state === 'running' ? 'run' : 'neutral';
+  // The events say when a run has finished, not when one starts, so there is no "running" here:
+  // until a result lands the node waits, and the step header says what is happening.
+  const word = state === 'pass' ? 'Passes' : state === 'fail' ? 'Fails' : state === 'waiting' ? 'Waiting for the test' : state === 'skipped' ? 'Not run' : expect === 'fail' ? 'Should fail' : 'Should pass';
+  const icon: Meaning = state === 'pass' ? 'passed' : state === 'fail' ? 'failed' : 'commit';
+  const tone: Tone = state === 'pass' ? 'pass' : state === 'fail' ? 'fail' : 'neutral';
   return (
     <li className={`rail-node ${state}`}>
       <div className="rail-dot" key={state}>{face && state === 'fail' && portrait(face) ? <Face name={face} size={44} /> : <Icon m={icon} size="l" />}</div>
-      <div className="rail-sha mono">{sha ? short(sha) : '·······'}</div>
-      <div className="rail-role">{role}</div>
-      <span className={`chip tone-${tone} ${state}`}>{state === 'pass' || state === 'fail' || state === 'running' ? <Icon m={icon} /> : null}{word}</span>
+      <div className="rail-role">{sha && <span className="rail-sha mono">{short(sha)}</span>}{role}</div>
+      <span className={`chip tone-${tone} ${state}`}>{state === 'pass' || state === 'fail' ? <Icon m={icon} /> : null}{word}</span>
     </li>
   );
 }
@@ -241,7 +268,7 @@ function Proof({ s }: { s: BoardState }) {
   const done = Boolean(s.report || s.ended);
   const reproStep = s.steps.reproduce?.status, fixStep = s.steps.fix?.status;
   const suspectAuthor = s.report?.suspectAuthor ?? s.timeline.find((t) => t.kind === 'commit' && t.ref === suspectRun?.sha)?.author;
-  const node = (run: TestRun | undefined, step?: string): NodeState => run ? (run.passed ? 'pass' : 'fail') : step === 'running' ? 'running' : done ? 'skipped' : 'wait';
+  const node = (run: TestRun | undefined, step?: string): NodeState => run ? (run.passed ? 'pass' : 'fail') : step === 'running' ? 'waiting' : done ? 'skipped' : 'wait';
   const fixState = fixRun && suiteRun ? (fixRun.passed && suiteRun.passed ? 'pass' : 'fail') : node(fixRun, fixStep);
   const failure = suspectRun && !suspectRun.passed ? firstFailure(suspectRun.output) : null;
   const noRuns = done && s.runs.length === 0;
@@ -249,7 +276,10 @@ function Proof({ s }: { s: BoardState }) {
     <section className="block o-proof" aria-labelledby="proof-h">
       <div className="block-head"><h2 id="proof-h">Proof</h2><span className="count">{s.runs.length ? `${s.runs.length} test runs, each in its own checkout` : ''}</span></div>
       {noRuns ? (
-        <p className="placeholder">{s.report && !o?.confirmedSha ? 'No test was run: the evidence ruled out every commit in the deploy before a reproduction was needed. See the verdict.' : 'No test ran before the investigation ended.'}</p>
+        <p className="placeholder">{!s.report ? 'No test ran before the investigation stopped.'
+          : o?.status === 'correlated' ? 'Not reproduced: no candidate test failed on the suspect and passed on its parent, so the suspect is not proven.'
+            : !o?.confirmedSha ? 'No test was run: the evidence ruled out every commit in the deploy before a reproduction was needed. See the verdict.'
+              : 'No test ran before the investigation ended.'}</p>
       ) : (
         <>
           <ol className="rail" aria-label="Repro test across commits">
@@ -264,8 +294,7 @@ function Proof({ s }: { s: BoardState }) {
             </p>
           )}
           {s.runs.length > 0 && (
-            <details className="runs">
-              <summary>Every run, in order ({s.runs.length})</summary>
+            <Disclosure label={`Every run, in order (${s.runs.length})`} className="runs">
               <ol>
                 {s.runs.map((r, i) => {
                   const f = r.passed ? null : firstFailure(r.output);
@@ -280,7 +309,7 @@ function Proof({ s }: { s: BoardState }) {
                   );
                 })}
               </ol>
-            </details>
+            </Disclosure>
           )}
         </>
       )}
@@ -303,6 +332,7 @@ function Fix({ s }: { s: BoardState }) {
       {s.diff && verified ? <DiffBlock diff={s.diff} /> : (
         <p className="placeholder">{
           s.steps.fix?.status === 'running' ? 'Writing a fix, then re-running it on a clean checkout against the repro test and the full suite.'
+            : s.ended && !s.report ? 'Not reached before the investigation stopped.'
             : o?.status === 'cause_confirmed' ? `No fix passed verification. ${o.reasons.at(-1) ?? ''} Roll back the deploy, or fix it by hand: the repro test below shows when it is fixed.`
               : 'Appears once the cause is proven.'}</p>
       )}
@@ -338,7 +368,8 @@ function Repro({ s }: { s: BoardState }) {
       <div className="block-head"><h2 id="repro-h"><Icon m="reproTest" size="m" /> Reproducing test</h2>{s.report?.reproTest && <span className="count mono">{s.report.reproTest.path}</span>}</div>
       {s.repro ? <CodeBlock code={s.repro} label="Reproducing test" /> : (
         <p className="placeholder">{reproStep === 'running' ? 'Writing a test that must fail on the suspect and pass on its parent.'
-          : (s.report || s.ended) ? 'Not reproduced: no candidate test failed on the suspect and passed on its parent. Culprit reports what the evidence supports.'
+          : s.ended && !s.report ? 'No test was written before the investigation stopped.'
+          : s.report ? 'Not reproduced: no candidate test failed on the suspect and passed on its parent. Culprit reports what the evidence supports.'
             : s.runs.some((r) => !r.passed) ? 'Failure reproduced. Narrowing it down to one commit before showing the test.'
               : 'Waiting for a suspect commit.'}</p>
       )}
@@ -364,7 +395,7 @@ function Cause({ h }: { h: Hypothesis }) {
     <li className={`hyp ${h.status}`} key={`${h.id}-${h.status}`}>
       <span className={`hyp-mark tone-${st.tone}`} key={h.status}><Icon m={st.icon} size="m" /></span>
       <div className="hyp-body">
-        <div className="hyp-meta"><span>{KIND_LABEL[h.kind]}{h.suspectSha ? <span className="mono"> · {short(h.suspectSha)}</span> : null}</span><span className={`hyp-status tone-${st.tone}`}>{st.word}</span></div>
+        <div className="hyp-meta"><span className="hyp-kind"><Icon m={KIND_ICON[h.kind]} />{KIND_LABEL[h.kind]}{h.suspectSha ? <span className="mono"> · {short(h.suspectSha)}</span> : null}</span><span className={`hyp-status tone-${st.tone}`}>{st.word}</span></div>
         <p className="hyp-title">{h.title}</p>
         {h.proposals?.length ? <p className="hyp-proposals" title="The model's wording for ideas filed under this check. The status applies to the claim above, not to these.">Proposed as {h.proposals.map((p) => `“${p}”`).join(', ')} · not judged</p> : null}
         {h.evidence.length > 0 && (

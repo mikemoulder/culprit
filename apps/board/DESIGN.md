@@ -57,7 +57,7 @@ icon per meaning:
 | Test passed, fix verified | `CircleCheck` | proof rail, run list, lobby, verdict |
 | Test failed | `CircleX` | proof rail, run list, lobby |
 | Guilty commit (proven cause) | `Fingerprint` | verdict mark, causes, timeline |
-| Running | `LoaderCircle` (spins) | topbar, progress, causes being checked, rail node in flight |
+| Running | `LoaderCircle` (spins) | topbar, progress, causes being checked |
 | Needs a human (inconclusive, correlated) | `UserRoundSearch` | topbar, verdict, lobby |
 | Investigation stopped (model or sandbox failure) | `OctagonPause` | topbar, verdict, lobby |
 | Server disconnected | `WifiOff` | banner |
@@ -65,7 +65,7 @@ icon per meaning:
 | Cause ruled out | `CircleMinus` | causes |
 | Cause unknown | `CircleHelp` | causes, unknown evidence |
 | Evidence for / against | `Check` / `X` (neutral, no circle) | evidence lines under a cause |
-| Commit | `GitCommitHorizontal` | timeline, rail placeholder |
+| Commit | `GitCommitHorizontal` | timeline, rail node with no result yet |
 | Deploy | `Rocket` | timeline |
 | First error | `TriangleAlert` | timeline |
 | Error spike | `Activity` | timeline |
@@ -76,7 +76,20 @@ icon per meaning:
 | Check next | `ListChecks` | refusal next steps |
 | Model routing | `Route` | footer |
 | Model call | `Cpu` | footer per step |
-| Download bundle / copy patch / PR / back / start | `Download` / `Copy` / `GitPullRequestArrow` / `ArrowLeft` / `Play` | actions |
+| Download case file / copy patch / PR / back / start | `Download` / `Copy` / `GitPullRequestArrow` / `ArrowLeft` / `Play` | actions |
+| Disclosure (turns 90° when open) | `ChevronRight` | why, model's summary, every run |
+
+Cause types: neutral (`--ink-3`), 14px, inline before the type label, so they never compete with
+the 16px status mark. The same icons mark the lobby's incident cards, so a person learns them once.
+
+| Cause type | Icon | Lobby card |
+|---|---|---|
+| Code change | `FileCode` | Rounding refactor, Null discount code, Two commits one culprit |
+| Config change | `SlidersHorizontal` | Config change |
+| Dependency change | `Package` | |
+| Input data (contributing condition) | `Database` | |
+| Traffic volume | `Gauge` | |
+| Infrastructure | `Server` | Payment provider outage |
 
 No text glyphs as icons. Icon-only buttons have an `aria-label` and a tooltip.
 
@@ -95,6 +108,16 @@ No text glyphs as icons. Icon-only buttons have an `aria-label` and a tooltip.
       code scrolls inside its own box. No horizontal page scroll at 390.
 ```
 While running, the verdict slot shows the step track and what is happening now.
+
+The verdict leads with deterministic text only: the outcome, the commit, and `outcome.headline`
+(or, with no suspect, the first recorded reason and the leading explanation marked not proven).
+The model's prose sits behind a "Model's summary" disclosure, labelled as phrasing, not proof.
+Actions: "Open fix PR" is primary only when a PR can be opened; otherwise "Copy patch" is primary,
+the PR button is quiet and a sentence says what to connect. "Download case file" is always shown.
+
+The proof rail shows "Running" nowhere: the events say when a run finished, not when one started.
+A node waits ("Waiting for the test") until its result lands; the step header says what is
+happening. A SHA appears on a node only once a run or the report names it.
 
 ## 6. Type
 Geist 400/500, Geist Mono for SHAs, times and code. Floor for anything read during an incident:

@@ -1,16 +1,17 @@
 import { useState } from 'react';
 import { portrait } from '../people';
 import { OUTCOME_LABEL, type Summary } from '../types';
-import { Icon, stateLook } from './icons';
+import { Icon, KIND_ICON, stateLook } from './icons';
 
 // Demo incidents. Four are a realistic bad commit that passes the shop's CI and breaks production; in the
-// fifth no commit is guilty, and the right answer is to say so.
+// fifth no commit is guilty, and the right answer is to say so. `kind` is the type of the change that
+// breaks things, with the same icon the board uses for that cause type.
 const SCENARIOS = [
-  { id: 'rounding', title: 'Rounding refactor', note: 'Prices move to float dollars. The payment gateway rejects every checkout.' },
-  { id: 'currency', title: 'Config change', note: 'A currency override ships with a lowercase default.' },
-  { id: 'discount-null', title: 'Null discount code', note: 'A null discount code from mobile crashes one checkout in seven.' },
-  { id: 'red-herring', title: 'Two commits, one culprit', note: 'A catalog rename ships beside the real bug.' },
-  { id: 'payment-outage', title: 'Payment provider outage', note: 'The provider fails as a harmless deploy ships. No commit is guilty.' },
+  { id: 'rounding', kind: 'code_change', title: 'Rounding refactor', note: 'Prices move to float dollars. The payment gateway rejects every checkout.' },
+  { id: 'currency', kind: 'config_change', title: 'Config change', note: 'A currency override ships with a lowercase default.' },
+  { id: 'discount-null', kind: 'code_change', title: 'Null discount code', note: 'A null discount code from mobile crashes one checkout in seven.' },
+  { id: 'red-herring', kind: 'code_change', title: 'Two commits, one culprit', note: 'A catalog rename ships beside the real bug.' },
+  { id: 'payment-outage', kind: 'infrastructure', title: 'Payment provider outage', note: 'The provider fails as a harmless deploy ships. No commit is guilty.' },
 ] as const;
 
 const secs = (ms?: number) => (ms ? `${(ms / 1000).toFixed(1)} s` : '');
@@ -73,14 +74,14 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
       <div className="lobby-body">
         <section className="lobby-act" aria-labelledby="lobby-title">
           <h1 id="lobby-title">Find the commit that broke production. Prove it. Fix it.</h1>
-          <p className="lede">When an alert fires, Culprit reads the logs, deploys and git history, and writes a test that fails on the guilty commit and passes on its parent. Then it opens a pull request with a fix that passes that test and your whole suite.</p>
+          <p className="lede">When an alert fires, Culprit reads the logs, deploys and git history, and writes a test that fails on the guilty commit and passes on its parent. Then it checks a fix against that test and your whole suite, and opens a pull request when you choose to.</p>
 
           <fieldset className="scenarios" disabled={busy}>
             <legend>Choose an incident for the demo shop</legend>
             {SCENARIOS.map((sc) => (
-              <label key={sc.id} className={`scenario ${scenario === sc.id ? 'on' : ''}`}>
+              <label key={sc.id} className={`scenario ${scenario === sc.id ? 'on' : ''} ${sc.kind === 'infrastructure' ? 'wide' : ''}`}>
                 <input type="radio" name="scenario" value={sc.id} checked={scenario === sc.id} onChange={() => setScenario(sc.id)} />
-                <span className="scenario-title">{sc.title}</span>
+                <span className="scenario-title"><Icon m={KIND_ICON[sc.kind]} />{sc.title}</span>
                 <span className="scenario-note">{sc.note}</span>
               </label>
             ))}
@@ -117,7 +118,7 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
                       <a href={`#/i/${i.id}`} onClick={(e) => { e.preventDefault(); onOpen(i.id); }}>
                         <span className={`row-state tone-${look.tone}`}><Icon m={look.icon} />{label}</span>
                         <span className="row-what">
-                          {sha ? <><span className="sha">{sha}</span>{i.suspectSubject}</> : i.outcome?.leading ? <>Leading explanation: {i.outcome.leading.title.charAt(0).toLowerCase() + i.outcome.leading.title.slice(1)}</> : i.alert.title}
+                          {sha ? <><span className="sha">{sha}</span>{i.suspectSubject}</> : i.outcome?.leading ? <>Leading explanation, not proven: {i.outcome.leading.title.charAt(0).toLowerCase() + i.outcome.leading.title.slice(1)}</> : i.alert.title}
                         </span>
                         <span className="row-when mono">{when(i.startedAt)}{i.durationMs ? ` · ${secs(i.durationMs)}` : ''}</span>
                         <span className="row-alert">{i.alert.title}</span>
