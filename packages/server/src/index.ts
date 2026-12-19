@@ -5,6 +5,7 @@
 //   GET  /api/investigations/:id        one investigation (alert, events, report)
 //   GET  /api/investigations/:id/stream SSE: replays past events, then streams live ones
 //   GET  /api/stream                    SSE: announces new investigations
+//   POST /api/sentry/webhook            Sentry issue-alert webhook (signed; needs SENTRY_CLIENT_SECRET)
 //   POST /api/demo/incident             run a demo scenario against the Ember Goods shop
 //   GET  /*                             the built board (apps/board/dist)
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -13,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSy
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped } from './intake.js';
+import { sentryToAlert, verifySentrySignature } from './sentry.js';
 import { archiveRevision, correctLegacyEvidence, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -148,6 +150,23 @@ const server = createServer(async (req, res) => {
       const parsed = parseAlert(await readBody(req), registry);
       if (!parsed.ok) return json(res, 400, { error: parsed.error });
       if (investigations.has(parsed.alert.id)) return json(res, 409, { error: `alert ${parsed.alert.id} is already under investigation` });
+      return json(res, 202, summary(startInvestigation(parsed.alert)));
+    }
+    if (req.method === 'POST' && path === '/api/sentry/webhook') {
+      const secret = process.env.SENTRY_CLIENT_SECRET ?? '';
+      if (!secret) return json(res, 503, { error: 'Sentry webhooks are not configured: set SENTRY_CLIENT_SECRET' });
+      const raw = await readBodyCapped(req, MAX_BODY);
+      // Verify the exact bytes received before parsing anything.
+      if (!verifySentrySignature(raw, req.headers['sentry-hook-signature'], secret)) return json(res, 401, { error: 'invalid Sentry-Hook-Signature' });
+      let payload: unknown;
+      try { payload = JSON.parse(raw.toString('utf8')); } catch { return json(res, 400, { error: 'the body is not valid JSON' }); }
+      const resource = req.headers['sentry-hook-resource'];
+      const mapped = sentryToAlert(typeof resource === 'string' ? resource : undefined, payload, registry);
+      if (mapped.kind === 'ignored') return json(res, 202, { ignored: mapped.reason });
+      if (mapped.kind === 'error') return json(res, 422, { error: mapped.error });
+      const parsed = parseAlert(mapped.body, registry);
+      if (!parsed.ok) return json(res, 422, { error: parsed.error });
+      if (investigations.has(parsed.alert.id)) return json(res, 200, { duplicate: parsed.alert.id });
       return json(res, 202, summary(startInvestigation(parsed.alert)));
     }
     if (req.method === 'GET' && path === '/api/investigations') {
