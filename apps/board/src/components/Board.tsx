@@ -265,8 +265,9 @@ function RailNode({ role, sha, run, face, expectFail }: { role: string; sha?: st
 function Proof({ s }: { s: BoardState }) {
   const suspectRun = findRun(s.runs, 'suspect', 'repro on suspect');
   const parentRun = findRun(s.runs, 'parent', 'repro on parent');
-  const fixRun = findRun(s.runs, 'clean_repro', 'repro with fix');
-  const suiteRun = findRun(s.runs, 'clean_suite', 'full suite with fix');
+  // Only clean-checkout runs count for the fix; older reports had none, so their rail stays empty here.
+  const fixRun = s.runs.filter((r) => r.role === 'clean_repro').at(-1);
+  const suiteRun = s.runs.filter((r) => r.role === 'clean_suite').at(-1);
   const o = s.report?.outcome;
   const verified = o?.fixReadiness === 'verified';
   const suspectAuthor = s.report?.suspectAuthor ?? s.timeline.find((t) => t.kind === 'commit' && t.ref === suspectRun?.sha)?.author;

@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import type { InvestigationEvent, Outcome, Report, RunRef, RunRole, TestRun } from './types.js';
+import type { Hypothesis, InvestigationEvent, Outcome, Report, RunRef, RunRole, TestRun } from './types.js';
 
 /**
  * The proof gate. Everything here is pure: recorded runs in, a verdict out. No surface may
@@ -268,8 +268,11 @@ export function legacyOutcome(r: Report, events: InvestigationEvent[]): Outcome 
   });
   const suspectedSha = r.guiltySha ?? r.suspectSha;
   const legacyFix = (r.fix as { verified?: boolean } | undefined)?.verified;
+  // The oldest reports did not store these; both are recoverable from what they did record.
+  const deploySha = r.deploySha ?? r.timeline?.filter((t) => t.kind === 'deploy').at(-1)?.ref ?? '';
+  const parentSha = r.parentSha ?? runs.find((x) => x.role === 'parent')?.sha;
   const o = decideOutcome({
-    deploySha: r.deploySha ?? '', suspectedSha, parentSha: r.parentSha, order: [], merges: false,
+    deploySha, suspectedSha, parentSha, order: [], merges: false,
     production: sig ? { name: sig.name, code: sig.code, message: sig.message, stackFiles: sig.stackFiles } : { name: '?', message: '', stackFiles: [] },
     pathFiles: sig?.stackFiles ?? [],
     repro: r.reproTest ? { path: r.reproTest.path, code: r.reproTest.code } : undefined,
@@ -279,6 +282,37 @@ export function legacyOutcome(r: Report, events: InvestigationEvent[]): Outcome 
   });
   const note = legacyFix ? ['Saved before clean-checkout verification: its fix passed only in the checkout where it was written.'] : [];
   return { ...o, legacy: true, reasons: [...o.reasons.filter((x) => !/re-checked on a clean checkout/.test(x)), ...note] };
+}
+
+/**
+ * Reports saved before this change could state a pass that never happened ("repro test passes with
+ * X applied"). On load, such a sentence is replaced by one built from the recorded runs, and says so.
+ */
+export function correctLegacyEvidence(h: Hypothesis, r: Report, events: InvestigationEvent[]): Hypothesis {
+  const confirmed = r.outcome?.confirmedSha;
+  if (!confirmed || !h.suspectSha || !h.evidence.some((e) => /^Bisect: repro test passes with/.test(e.summary))) return h;
+  const runs = events.flatMap((e) => (e.type === 'test_run' ? [e.run] : [])).flatMap((run) => {
+    const role = LEGACY_ROLE.find(([re]) => re.test(run.label))?.[1];
+    return role ? [{ ...run, role }] : [];
+  });
+  const order = (r.timeline ?? []).filter((t) => t.kind === 'commit' && t.ref).map((t) => t.ref!);
+  return {
+    ...h,
+    evidence: h.evidence.map((e) => (/^Bisect: repro test passes with/.test(e.summary)
+      ? { ...e, summary: `${clearedBecause(h.suspectSha!, confirmed, r.outcome.parentSha, order, runs)} (corrected on load: the saved text claimed a pass that was never recorded)` }
+      : e)),
+  };
+}
+
+/** Saved events with legacy evidence corrected; everything else as recorded. */
+export function normalizeEvents(events: InvestigationEvent[], r: Report | undefined): InvestigationEvent[] {
+  if (!r?.outcome?.legacy) return events;
+  return events.map((e) => {
+    if (e.type === 'hypothesis') return { ...e, item: correctLegacyEvidence(e.item, r, events) };
+    if (e.type === 'hypotheses') return { ...e, items: e.items.map((h) => correctLegacyEvidence(h, r, events)) };
+    if (e.type === 'report') return { ...e, report: { ...e.report, hypotheses: e.report.hypotheses.map((h) => correctLegacyEvidence(h, r, events)) } };
+    return e;
+  });
 }
 
 /** Bring a saved report up to the current shape without rewriting what it recorded. */

@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { investigate, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
+import { correctLegacyEvidence, investigate, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
@@ -41,8 +41,13 @@ for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
     const inv = JSON.parse(readFileSync(join(DATA, f), 'utf8')) as Investigation;
     if (inv.status === 'running') inv.status = 'failed';
     // Reports saved before the outcome model get one rebuilt from their recorded runs (in memory only).
-    if (inv.report) inv.report = normalizeReport(inv.report, inv.events);
-    for (const e of inv.events) if (e.type === 'report') e.report = normalizeReport(e.report, inv.events);
+    if (inv.report) {
+      inv.report = normalizeReport(inv.report, inv.events);
+      for (const e of inv.events) if (e.type === 'report') e.report = normalizeReport(e.report, inv.events);
+      inv.events = normalizeEvents(inv.events, inv.report) as Investigation['events'];
+      const r = inv.report;
+      r.hypotheses = r.hypotheses.map((h) => correctLegacyEvidence(h, r, inv.events));
+    }
     investigations.set(inv.id, inv);
   } catch {}
 }

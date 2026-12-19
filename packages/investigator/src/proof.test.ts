@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearedBecause, decideOutcome, failureRelevance, legacyOutcome, parseFailures, sameFailure, type Observations } from './proof.js';
+import { clearedBecause, decideOutcome, failureRelevance, legacyOutcome, normalizeEvents, normalizeReport, parseFailures, sameFailure, type Observations } from './proof.js';
 import type { InvestigationEvent, Report, TestRun } from './types.js';
 
 // TAP shaped like real node:test output.
@@ -185,6 +185,14 @@ test('legacy: alert_mxtlcngr is rebuilt from its runs and its fix is not called 
   assert.equal(o.status, 'cause_confirmed');
   assert.equal(o.fixReadiness, 'unverified');
   assert.equal(o.legacy, true);
+
+  // Its saved false sentence is replaced on load by one built from the recorded runs.
+  const saved = { id: 'h3', kind: 'code_change' as const, title: 'rename', rationale: '', suspectSha: B, status: 'eliminated' as const,
+    evidence: [{ kind: 'test' as const, summary: `Bisect: repro test passes with ${B.slice(0, 7)} applied, so it is not the cause`, supports: false }] };
+  const fixed = normalizeEvents([...events, { type: 'hypothesis', item: saved }], normalizeReport({ ...report, timeline: [], hypotheses: [] }, events));
+  const text = (fixed.at(-1) as Extract<InvestigationEvent, { type: 'hypothesis' }>).item.evidence[0].summary;
+  assert.match(text, /fails at bbbbbbb too, but it already fails at its ancestor aaaaaaa/);
+  assert.match(text, /corrected on load/);
 });
 
 test('sameFailure ignores differing values but not differing error kinds', () => {
