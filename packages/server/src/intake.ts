@@ -86,3 +86,25 @@ export async function readBodyCapped(req: IncomingMessage, max: number): Promise
   }
   return Buffer.concat(chunks);
 }
+
+const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
+const DEV_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+/**
+ * Loopback binding does not stop a web page in the user's browser from sending requests here.
+ * Every request must name an allowed host (a loopback name unless configured), which defeats DNS
+ * rebinding; a state-changing request must not come from another site's page.
+ */
+export function requestGuard(method: string, headers: Record<string, string | string[] | undefined>, allow: { hosts?: string[]; origins?: string[] } = {}): string | null {
+  const host = String(headers.host ?? '');
+  const hostname = host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.split(':')[0];
+  if (![...LOOPBACK, ...(allow.hosts ?? [])].includes(hostname.toLowerCase())) return `host "${hostname}" is not allowed; set CULPRIT_ALLOWED_HOSTS to serve under another name`;
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return null;
+  const origin = headers.origin === undefined ? undefined : String(headers.origin);
+  if (headers['sec-fetch-site'] === 'cross-site') return 'refused: the request came from another site';
+  if (origin === undefined) return null; // servers and webhooks send no Origin
+  let same = false;
+  try { same = new URL(origin).host === host; } catch { /* "null" or malformed */ }
+  if (same || [...DEV_ORIGINS, ...(allow.origins ?? [])].includes(origin)) return null;
+  return `refused: the request came from another site (${origin.slice(0, 100)})`;
+}

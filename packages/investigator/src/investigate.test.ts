@@ -137,6 +137,12 @@ test('single suspect: the accepted pair is rerun in fresh checkouts', async () =
   assert.equal(at(c.healthy), 2);
 });
 
+// What this covers: with both lanes started at once and both producing a valid repro test, exactly one
+// test's runs end up in the proof. What it does NOT cover: the race fixed in a9db4e3, where a losing
+// lane finished its runs before the winner was chosen and tagged them as proof. That window is too
+// narrow to hit on demand, so this test also passes on the code before the fix. The fix is guarded by
+// structure instead: lanes return their runs untagged, and roles are given only after hedged() picks
+// a winner (see "Roles are given only after a winner is chosen" in reproduce).
 test('only the winning lane becomes proof, even when both lanes finish together', async () => {
   const c = makeRepo({ rename: false });
   const other = REPRO.replace("quote without a discount code does not crash", "a null code is treated as no code");

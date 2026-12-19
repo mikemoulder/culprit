@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped } from './intake.js';
+import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped, requestGuard } from './intake.js';
 import { sentryToAlert, verifySentrySignature } from './sentry.js';
 import { archiveRevision, correctLegacyEvidence, restateEvents, restateHypotheses, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
@@ -120,6 +120,9 @@ function startInvestigation(alert: Alert): Investigation {
   return inv;
 }
 
+const list = (v?: string) => (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+const ALLOWED_HOSTS = list(process.env.CULPRIT_ALLOWED_HOSTS);
+const ALLOWED_ORIGINS = list(process.env.CULPRIT_ALLOWED_ORIGINS);
 const MAX_BODY = Number(process.env.CULPRIT_MAX_BODY ?? 64 * 1024);
 class BadJson extends Error {}
 async function readBody(req: IncomingMessage): Promise<any> {
@@ -149,6 +152,8 @@ const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javasc
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
   const path = url.pathname;
+  const refused = requestGuard(req.method ?? 'GET', req.headers, { hosts: ALLOWED_HOSTS, origins: ALLOWED_ORIGINS });
+  if (refused) return json(res, 403, { error: refused });
   try {
     if (req.method === 'POST' && path === '/api/alerts') {
       const parsed = parseAlert(await readBody(req), registry);

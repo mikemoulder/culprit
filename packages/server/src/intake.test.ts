@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
-import { loadRegistry, parseAlert, readBodyCapped, BodyTooLarge } from './intake.js';
+import { loadRegistry, parseAlert, readBodyCapped, requestGuard, BodyTooLarge } from './intake.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'culprit-reg-'));
 mkdirSync(join(dir, 'shop')); execFileSync('git', ['init', '-q'], { cwd: join(dir, 'shop') });
@@ -67,4 +67,21 @@ test('the evidence window runs to when the alert was received, never before its 
   const late = parseAlert(ok, reg, new Date('2026-12-19T11:00:00.000Z'));
   assert.ok(late.ok && late.alert.evidenceUntil === late.alert.ts);
   assert.equal(parseAlert({ ...ok, evidenceUntil: '2030-01-01T00:00:00Z' }, reg).ok, false, 'callers cannot set it');
+});
+
+test('requests must name a loopback host unless configured, which stops DNS rebinding', () => {
+  assert.equal(requestGuard('GET', { host: '127.0.0.1:4300' }), null);
+  assert.equal(requestGuard('GET', { host: 'localhost:4300' }), null);
+  assert.match(requestGuard('GET', { host: 'evil.example:4300' }) ?? '', /host/);
+  assert.equal(requestGuard('GET', { host: 'culprit.internal:4300' }, { hosts: ['culprit.internal'] }), null);
+});
+
+test('state-changing requests from another site are refused; servers and the board itself are not', () => {
+  assert.equal(requestGuard('POST', { host: '127.0.0.1:4300' }), null, 'webhooks send no Origin');
+  assert.equal(requestGuard('POST', { host: '127.0.0.1:4300', origin: 'http://127.0.0.1:4300' }), null);
+  assert.equal(requestGuard('POST', { host: 'localhost:4300', origin: 'http://localhost:5173' }), null, 'board dev server');
+  assert.match(requestGuard('POST', { host: '127.0.0.1:4300', origin: 'https://evil.example' }) ?? '', /another site/);
+  assert.match(requestGuard('POST', { host: '127.0.0.1:4300', origin: 'null' }) ?? '', /another site/);
+  assert.match(requestGuard('POST', { host: '127.0.0.1:4300', 'sec-fetch-site': 'cross-site' }) ?? '', /another site/);
+  assert.equal(requestGuard('GET', { host: '127.0.0.1:4300', origin: 'https://evil.example' }), null, 'reads are governed by CORS, which the server does not grant');
 });
