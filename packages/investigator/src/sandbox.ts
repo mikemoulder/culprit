@@ -1,17 +1,32 @@
-import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { safeRelPath } from './patch.js';
 import { git } from './sources.js';
-import type { TestRun } from './types.js';
+import type { RunRole, TestRun } from './types.js';
+
+export { isBrokenTest } from './proof.js';
+
+export interface RunOptions { label: string; sha: string; role?: RunRole; patched?: boolean; timeoutMs?: number }
 
 /**
  * Isolated checkouts of the target repo, one git worktree per commit under test.
- * Tests run in a child process with a hard timeout; worktrees are removed afterwards.
+ *
+ * Tests are model-written code, so they run with:
+ *  - a minimal environment (no API keys, no GitHub token) and a throwaway HOME;
+ *  - their own process group, killed as a whole on timeout;
+ *  - when bubblewrap is available: no network, the home directories hidden, the filesystem
+ *    read-only except the checkout itself, and a private /tmp.
+ * Without bubblewrap the test still runs as the current user and can read what that user can.
  */
 export class Sandbox {
   private trees = new Map<string, string>();
-  constructor(private repo: string, private root: string) {
+  private home: string;
+  readonly isolation: 'bwrap' | 'env';
+  constructor(private repo: string, private root: string, private opts: { timeoutMs?: number; suiteTimeoutMs?: number } = {}) {
     mkdirSync(root, { recursive: true });
+    this.home = mkdtempSync(join(root, 'home-'));
+    this.isolation = bwrapWorks() ? 'bwrap' : 'env';
   }
 
   checkout(sha: string, label: string): string {
@@ -25,34 +40,88 @@ export class Sandbox {
     return dir;
   }
 
+  /** Writes a file inside a checkout. Model-supplied paths that would land outside it are refused. */
   write(dir: string, path: string, content: string) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), content);
+    const rel = safeRelPath(path);
+    if (!rel) throw new Error(`refusing to write outside the checkout: ${path}`);
+    const target = resolve(dir, rel);
+    const root = resolve(dir);
+    if (!target.startsWith(root + sep)) throw new Error(`refusing to write outside the checkout: ${path}`);
+    mkdirSync(dirname(target), { recursive: true });
+    // A symlinked directory inside the repo could still point elsewhere.
+    if (!realpathSync(dirname(target)).startsWith(realpathSync(root))) throw new Error(`refusing to write through a link that leaves the checkout: ${path}`);
+    writeFileSync(target, content);
   }
 
-  async run(dir: string, cmd: string[], label: string, sha: string, timeoutMs = 30_000): Promise<TestRun> {
+  async run(dir: string, cmd: string[], o: RunOptions): Promise<TestRun> {
     const started = performance.now();
-    return new Promise((resolve) => {
-      const child = spawn(cmd[0], cmd.slice(1), { cwd: dir, env: { ...process.env, LOG_FILE: '', NODE_ENV: 'test' } });
+    const timeoutMs = o.timeoutMs ?? this.opts.timeoutMs ?? 30_000;
+    const bw = this.isolation === 'bwrap';
+    const home = bw ? '/tmp/home' : this.home;
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+      HOME: home, TMPDIR: bw ? '/tmp' : this.home, LANG: 'C.UTF-8',
+      NODE_ENV: 'test', LOG_FILE: '', CI: '1', NO_COLOR: '1', npm_config_update_notifier: 'false',
+    };
+    const [file, args] = bw ? ['bwrap', [...bwrapArgs(dir), '--', ...cmd]] : [cmd[0], cmd.slice(1)];
+    return new Promise((done) => {
       let output = '';
-      const onData = (d: Buffer) => { if (output.length < 200_000) output += d.toString(); };
-      child.stdout.on('data', onData);
-      child.stderr.on('data', onData);
-      const timer = setTimeout(() => { output += `\n[culprit] killed after ${timeoutMs}ms timeout`; child.kill('SIGKILL'); }, timeoutMs);
-      child.on('close', (code) => {
+      let settled = false, timedOut = false;
+      const finish = (extra: Partial<TestRun>) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
-        resolve({ label, sha, passed: code === 0, durationMs: Math.round(performance.now() - started), output });
+        done({ label: o.label, sha: o.sha, role: o.role, patched: o.patched, passed: false, durationMs: Math.round(performance.now() - started), output, isolation: this.isolation, ...extra });
+      };
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(file, args, { cwd: dir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (err) {
+        finish({ spawnError: (err as Error).message, exitCode: null });
+        return;
+      }
+      const onData = (d: Buffer) => { if (output.length < 200_000) output += d.toString(); };
+      child.stdout?.on('data', onData);
+      child.stderr?.on('data', onData);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        output += `\n[culprit] killed after ${timeoutMs}ms timeout`;
+        killGroup(child.pid);
+      }, timeoutMs);
+      child.on('error', (err) => finish({ spawnError: err.message, exitCode: null }));
+      child.on('close', (code) => {
+        killGroup(child.pid); // nothing it started may outlive it
+        finish({ passed: code === 0 && !timedOut, exitCode: code, timedOut: timedOut || undefined });
       });
     });
   }
 
-  runTestFile(dir: string, file: string, label: string, sha: string, content?: string) {
-    if (content !== undefined) this.write(dir, file, content);
-    return this.run(dir, [process.execPath, '--test', file], label, sha);
+  runTestFile(dir: string, file: string, o: RunOptions & { content?: string }) {
+    if (o.content !== undefined) this.write(dir, file, o.content);
+    return this.run(dir, [process.execPath, '--test', file], o);
   }
 
-  runSuite(dir: string, label: string, sha: string) {
-    return this.run(dir, ['npm', 'test', '--silent'], label, sha, 60_000);
+  runSuite(dir: string, o: RunOptions) {
+    return this.run(dir, ['npm', 'test', '--silent'], { ...o, timeoutMs: o.timeoutMs ?? this.opts.suiteTimeoutMs ?? 60_000 });
+  }
+
+  /** The patch for exactly these paths, new files included. */
+  exportPatch(dir: string, paths: string[]): string {
+    git(dir, ['add', '--', ...paths]);
+    return git(dir, ['diff', '--cached', '--binary', '--', ...paths]) + '\n';
+  }
+
+  /** Applies a patch to a checkout and stages it. Throws when it does not apply cleanly. */
+  applyPatch(dir: string, patch: string) {
+    const file = join(this.home, `apply-${Date.now()}-${Math.random().toString(36).slice(2)}.patch`);
+    writeFileSync(file, patch.endsWith('\n') ? patch : patch + '\n');
+    try { git(dir, ['apply', '--index', '--whitespace=nowarn', file]); } finally { rmSync(file, { force: true }); }
+  }
+
+  /** The git tree of the checkout's index after staging these extra paths. */
+  treeHash(dir: string, extra: string[]): string {
+    if (extra.length) git(dir, ['add', '--', ...extra]);
+    return git(dir, ['write-tree']);
   }
 
   private remove(dir: string) {
@@ -62,19 +131,35 @@ export class Sandbox {
   cleanup() {
     for (const dir of this.trees.values()) this.remove(dir);
     this.trees.clear();
+    rmSync(this.home, { recursive: true, force: true });
     try { git(this.repo, ['worktree', 'prune']); } catch {}
   }
 }
 
-/** A test that fails because it cannot even load is not evidence of anything. */
-export function isBrokenTest(run: TestRun): string | null {
-  const o = run.output;
-  if (/SyntaxError/.test(o)) return 'the test file has a syntax error';
-  if (/ERR_MODULE_NOT_FOUND|Cannot find module/.test(o)) return 'the test imports a module that does not exist';
-  if (/does not provide an export named/.test(o)) return 'the test imports a name the module does not export';
-  if (/# tests 0/.test(o)) return 'the file contains no tests';
-  if (/killed after \d+ms timeout/.test(o)) return 'the test timed out';
-  return null;
+function killGroup(pid?: number) {
+  if (!pid) return;
+  try { process.kill(-pid, 'SIGKILL'); } catch {}
+}
+
+function bwrapArgs(dir: string): string[] {
+  const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home'];
+  if (existsSync('/root')) args.push('--tmpfs', '/root');
+  // Keep node reachable if it is installed under a hidden directory (nvm and friends).
+  const nodeRoot = dirname(dirname(process.execPath));
+  if (/^\/(home|root|tmp)\//.test(nodeRoot)) args.push('--ro-bind', nodeRoot, nodeRoot);
+  args.push('--bind', dir, dir, '--unshare-net', '--unshare-pid', '--unshare-ipc', '--die-with-parent', '--new-session', '--chdir', dir);
+  return args;
+}
+
+let bwrapChecked: boolean | undefined;
+/** bubblewrap needs unprivileged namespaces; check once that it really starts here. CULPRIT_SANDBOX=env turns it off. */
+export function bwrapWorks(): boolean {
+  if (process.env.CULPRIT_SANDBOX === 'env') return false;
+  if (bwrapChecked === undefined) {
+    const probe = spawnSync('bwrap', [...bwrapArgs('/'), '--', 'true'], { stdio: 'ignore', timeout: 5000 });
+    bwrapChecked = probe.status === 0;
+  }
+  return bwrapChecked;
 }
 
 /** Compact failure output for prompts and the UI. */
