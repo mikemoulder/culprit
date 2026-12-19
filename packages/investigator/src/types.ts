@@ -7,6 +7,8 @@ export interface Alert {
   title: string;
   signal: { route: string; errorRate: number; window: string; threshold: number };
   release: string;
+  /** What the alert is about, when the source knows it (e.g. a Sentry issue): used to pick the error group. */
+  signature?: { name?: string; code?: string; message?: string };
   repo: string;
   logFile: string;
   deploysFile: string;
@@ -22,6 +24,8 @@ export interface LogEvent {
   status?: number;
   ms?: number;
   error?: { name: string; code?: string; message: string; stack?: string };
+  /** A call this service made to a dependency, and how it went. */
+  upstream?: { service: string; status?: number; ms?: number; error?: string };
 }
 
 export interface Deploy {
@@ -76,7 +80,8 @@ export interface Hypothesis {
   title: string;
   rationale: string;
   suspectSha?: string;
-  status: 'open' | 'supported' | 'eliminated' | 'confirmed';
+  /** unknown: no evidence either way, which is not the same as ruled out. */
+  status: 'open' | 'supported' | 'eliminated' | 'confirmed' | 'unknown';
   evidence: Evidence[];
 }
 
@@ -85,6 +90,8 @@ export interface Evidence {
   summary: string;
   ref?: string;
   supports: boolean;
+  /** The check could not be made (e.g. no baseline). Counts neither for nor against. */
+  unknown?: boolean;
 }
 
 /** What a run was for. Only runs with a role count as proof; rejected attempts carry none. */
@@ -153,6 +160,10 @@ export interface Outcome {
   };
   /** Independent re-verification of the exported patch on a clean checkout of the deploy. */
   fixCheck?: { repro: RunRef; suite: RunRef; baseline: RunRef; baselineTests: number; suiteTests: number; treeHash: string };
+  /** When no commit is confirmed: the explanation the evidence favours, and why. */
+  leading?: { kind: HypothesisKind; title: string; evidence: string[] };
+  /** What someone on call should check next. */
+  nextChecks?: string[];
   /** Saved before the outcome model existed and reconstructed from its events. */
   legacy?: boolean;
 }

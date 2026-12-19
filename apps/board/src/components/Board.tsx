@@ -1,6 +1,6 @@
 import {
   Check, X, GitCommitHorizontal, Rocket, Siren, TriangleAlert, Activity, FlaskConical, Minus, Plus,
-  Copy, Download, ScanSearch, Fingerprint, Network, Zap, ArrowLeft, CircleDot, GitPullRequestArrow, LoaderCircle, ExternalLink,
+  CircleHelp, Copy, Download, ScanSearch, Fingerprint, Network, Zap, ArrowLeft, CircleDot, GitPullRequestArrow, LoaderCircle, ExternalLink,
 } from 'lucide-react';
 import { useState } from 'react';
 import { CodeBlock, DiffBlock } from './Code';
@@ -140,6 +140,12 @@ function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
           <ul className="verdict-reasons" aria-label="Why">
             {o.reasons.map((x, i) => <li key={i}>{x}</li>)}
           </ul>
+          {o.nextChecks?.length ? (
+            <div className="verdict-next">
+              <h3>Check next</h3>
+              <ol>{o.nextChecks.map((x, i) => <li key={i}>{x}</li>)}</ol>
+            </div>
+          ) : null}
         </div>
         <div className="verdict-side">
           <div className="verdict-actions">
@@ -204,10 +210,10 @@ function Timeline({ s }: { s: BoardState }) {
 const KIND_LABEL: Record<Hypothesis['kind'], string> = {
   code_change: 'Code change', config_change: 'Config change', dependency_change: 'Dependency change', traffic_or_data: 'Traffic or data', infrastructure: 'Infrastructure',
 };
-const STATUS_LABEL = { open: 'Checking', supported: 'Supported', eliminated: 'Ruled out', confirmed: 'Proven' } as const;
+const STATUS_LABEL = { open: 'Checking', supported: 'Supported', eliminated: 'Ruled out', confirmed: 'Proven', unknown: 'Unknown' } as const;
 
 function Hypotheses({ s }: { s: BoardState }) {
-  const order = { confirmed: 0, supported: 1, open: 2, eliminated: 3 } as const;
+  const order = { confirmed: 0, supported: 1, open: 2, unknown: 3, eliminated: 4 } as const;
   const list = [...s.hypotheses].sort((a, b) => order[a.status] - order[b.status]);
   const eliminated = s.hypotheses.filter((h) => h.status === 'eliminated').length;
   return (
@@ -232,8 +238,8 @@ function Hypotheses({ s }: { s: BoardState }) {
             {h.evidence.length > 0 && (
               <ul className="hyp-ev">
                 {h.evidence.map((e, i) => (
-                  <li key={i} className={e.supports ? 'for' : 'against'}>
-                    {e.supports ? <Plus size={12} strokeWidth={1.8} /> : <Minus size={12} strokeWidth={1.8} />}
+                  <li key={i} className={e.unknown ? 'unknown' : e.supports ? 'for' : 'against'}>
+                    {e.unknown ? <CircleHelp size={12} strokeWidth={1.8} aria-label="Unknown" /> : e.supports ? <Plus size={12} strokeWidth={1.8} /> : <Minus size={12} strokeWidth={1.8} />}
                     <span>{e.summary}</span>
                   </li>
                 ))}
@@ -277,7 +283,7 @@ function Proof({ s }: { s: BoardState }) {
       <div className="section-title"><FlaskConical {...ICON} /><h3>Reproducing test</h3></div>
       {s.repro ? <CodeBlock code={s.repro} /> : (
         <div className="placeholder">{reproStep === 'running' ? 'Writing a test that must fail on the suspect and pass on its parent'
-          : (s.report || s.ended) && (reproStep === 'done' || reproStep === 'skipped') ? 'Not reproduced. Culprit reports what the evidence supports and recommends a rollback.'
+          : (s.report || s.ended) && (reproStep === 'done' || reproStep === 'skipped') ? (s.runs.length === 0 ? 'No test was written: the evidence ruled out every commit in the deploy before a reproduction was needed. See the verdict.' : 'Not reproduced: no candidate test failed on the suspect and passed on its parent. Culprit reports what the evidence supports.')
           : s.runs.some((r) => !r.passed) ? 'Failure reproduced. Narrowing it down to one commit before showing the test.'
           : 'Waiting for a suspect commit'}</div>
       )}
@@ -289,7 +295,7 @@ function Proof({ s }: { s: BoardState }) {
       {s.diff && verified ? <DiffBlock diff={s.diff} /> : <div className="placeholder">{
         s.steps.fix?.status === 'running' ? 'Generating a fix, then re-running it on a clean checkout against the repro test and the full suite'
           : o?.status === 'cause_confirmed' ? `No fix passed verification. ${o.reasons.at(-1)} Roll back the deploy.`
-          : o ? 'No fix: the cause is not confirmed.'
+          : o ? `No fix: no commit is confirmed as the cause${o.leading ? ', so there is nothing to fix in the code' : ''}.`
           : 'Appears once the cause is confirmed'}</div>}
     </>
   );

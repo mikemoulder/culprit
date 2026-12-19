@@ -1,99 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, describe, test as plainTest } from 'node:test';
+import { describe, test as plainTest } from 'node:test';
 import { buildPrTree } from './github.js';
-import { investigate, type InvestigateOptions, type LlmClient } from './investigate.js';
-import { extractJson, type ChatOptions } from './llm.js';
-import type { Alert, InvestigationEvent, LlmCall } from './types.js';
+import { BUG, FIXED, REPRO, ROOT, fix, makeRepo, run } from './testkit.js';
+import type { InvestigationEvent } from './types.js';
 
 /**
  * End to end on a real git repo with real test runs; only the model is fake.
  * The repo is the red-herring incident in miniature: a discounts change crashes on null codes,
  * and a harmless catalog change ships after it in the same deploy.
  */
-
-const ROOT = mkdtempSync(join(tmpdir(), 'culprit-it-'));
-after(() => rmSync(ROOT, { recursive: true, force: true }));
-
-const FILES = {
-  'package.json': JSON.stringify({ name: 'mini-shop', type: 'module', scripts: { test: 'node --test test/*.test.js' } }, null, 2) + '\n',
-  'src/catalog.js': 'export const items = { mug: 1200 };\n',
-  'src/discounts.js': "export function normalize(code) {\n  return code == null ? null : String(code).trim().toUpperCase();\n}\n",
-  'src/checkout.js': "import { normalize } from './discounts.js';\nimport { items } from './catalog.js';\n\nexport function quote(sku, code) {\n  const c = normalize(code);\n  const price = items[sku];\n  return c === 'TEN' ? Math.round(price * 0.9) : price;\n}\n",
-  'test/checkout.test.js': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { quote } from '../src/checkout.js';\n\ntest('ten percent off with TEN', () => assert.equal(quote('mug', ' ten '), 1080));\ntest('full price without a valid code', () => assert.equal(quote('mug', 'nope'), 1200));\n",
-};
-const BUG = "export function normalize(code) {\n  return code.trim().toUpperCase();\n}\n";
-const FIXED = "export function normalize(code) {\n  if (code == null) return null;\n  return code.trim().toUpperCase();\n}\n";
-const REPRO = "Checks that a quote without a code works.\n```js\nimport test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { quote } from '../src/checkout.js';\n\ntest('quote without a discount code does not crash', () => assert.equal(quote('mug', null), 1200));\n```\n";
-
-let n = 0;
-function makeRepo(o: { rename?: boolean; errors?: boolean } = {}) {
-  const rename = o.rename ?? true, errors = o.errors ?? true;
-  const dir = join(ROOT, `case${++n}`);
-  const repo = join(dir, 'shop');
-  mkdirSync(repo, { recursive: true });
-  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Sam Okafor', '-c', 'user.email=sam@example.com', ...a], { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
-  const write = (files: Record<string, string>) => { for (const [p, c] of Object.entries(files)) { mkdirSync(join(repo, p, '..'), { recursive: true }); writeFileSync(join(repo, p), c); } };
-  g('init', '-q', '-b', 'main');
-  write(FILES); g('add', '.'); g('commit', '-qm', 'Ember Goods 1.4');
-  const healthy = g('rev-parse', 'HEAD');
-  write({ 'src/discounts.js': BUG }); g('commit', '-qam', 'discounts: normalize codes from mobile clients');
-  const bug = g('rev-parse', 'HEAD');
-  if (rename) { write({ 'src/catalog.js': "export const items = { mug: 1200, beanie: 900 };\n" }); g('commit', '-qam', 'catalog: winter collection'); }
-  const deploy = g('rev-parse', 'HEAD');
-  const s7 = (s: string) => s.slice(0, 7);
-  const t = (sec: number) => new Date(Date.UTC(2026, 11, 19, 12, 0, sec)).toISOString();
-  writeFileSync(join(dir, 'deploys.jsonl'), [
-    { ts: t(0), sha: healthy, shortSha: s7(healthy), env: 'production' },
-    { ts: t(30), sha: deploy, shortSha: s7(deploy), env: 'production' },
-  ].map((d) => JSON.stringify(d)).join('\n') + '\n');
-  const stack = "TypeError: Cannot read properties of null (reading 'trim')\n    at normalize (/srv/shop/src/discounts.js:2:15)\n    at quote (/srv/shop/src/checkout.js:5:13)";
-  const logs = [];
-  for (let i = 0; i < 10; i++) logs.push({ ts: t(1 + i), level: 'info', event: 'request', release: s7(healthy), route: 'POST /checkout', status: 200 });
-  for (let i = 0; i < 10; i++) logs.push({ ts: t(31 + i), level: i % 2 ? 'error' : 'info', event: 'request', release: s7(deploy), route: 'POST /checkout', status: errors && i % 2 ? 500 : 200, ...(errors && i % 2 ? { error: { name: 'TypeError', message: "Cannot read properties of null (reading 'trim')", stack } } : {}) });
-  writeFileSync(join(dir, 'logs.jsonl'), logs.map((l) => JSON.stringify(l)).join('\n') + '\n');
-  const alert: Alert = {
-    id: `alert_it${n}`, ts: t(50), service: 'ember-goods', env: 'production', severity: 'high', title: 'Checkout errors',
-    signal: { route: 'POST /checkout', errorRate: 0.5, window: '1m', threshold: 0.05 }, release: s7(deploy),
-    repo, logFile: join(dir, 'logs.jsonl'), deploysFile: join(dir, 'deploys.jsonl'),
-  };
-  return { dir, repo, alert, healthy, bug, deploy };
-}
-
-type Reply = string | ((call: number, o: ChatOptions) => string);
-/** A model that answers by purpose. Each purpose keeps its own call count (hedge lanes count too). */
-function fakeLlm(replies: Record<string, Reply>): LlmClient & { prompts: Record<string, string[]> } {
-  const counts: Record<string, number> = {};
-  const prompts: Record<string, string[]> = {};
-  const calls: LlmCall[] = [];
-  const chat = async (o: ChatOptions) => {
-    const key = Object.keys(replies).find((k) => o.purpose.startsWith(k));
-    if (!key) throw new Error(`fake model has no reply for "${o.purpose}"`);
-    counts[key] = (counts[key] ?? 0) + 1;
-    (prompts[key] ??= []).push(o.user);
-    calls.push({ purpose: o.purpose, requestedModel: 'fake', servedModel: 'fake', ms: 1 });
-    const r = replies[key];
-    return typeof r === 'function' ? r(counts[key], o) : r;
-  };
-  return { calls, prompts, chat, json: async <T>(o: ChatOptions) => extractJson<T>(await chat(o)) } as LlmClient & { prompts: Record<string, string[]> };
-}
-
-const hypotheses = (bug: string, deploy: string) => JSON.stringify({ hypotheses: [
-  { kind: 'code_change', title: 'normalize() assumes a code', rationale: 'stack', suspectSha: bug.slice(0, 7) },
-  { kind: 'code_change', title: 'catalog rename broke lookups', rationale: 'deploy', suspectSha: deploy.slice(0, 7) },
-  { kind: 'traffic_or_data', title: 'mobile clients send null codes', rationale: 'input' },
-] });
-const fix = (files: Record<string, string>) => `Guard null codes.\n${Object.entries(files).map(([p, c]) => `FILE: ${p}\n\`\`\`js\n${c}\`\`\``).join('\n')}\n`;
-
-async function run(c: ReturnType<typeof makeRepo>, replies: Record<string, Reply>, extra: Partial<InvestigateOptions> = {}, onEvent?: (e: InvestigationEvent) => void) {
-  const events: InvestigationEvent[] = [];
-  const llm = fakeLlm({ 'propose hypotheses': hypotheses(c.bug, c.deploy), 'write repro test': REPRO, 'write root cause summary': 'Summary from the model.', ...replies });
-  const report = await investigate(c.alert, (e) => { onEvent?.(e); events.push(e); }, { llm, workDir: join(c.dir, 'work'), keepSandboxes: false, ...extra });
-  return { report, events, llm };
-}
 
 describe('investigate, end to end', { concurrency: true }, () => {
 const test = plainTest;
@@ -256,5 +174,30 @@ test('a crash after the cause is proven keeps the proven outcome, timeline and h
   assert.ok(report.timeline.length > 0 && report.hypotheses.length > 0);
   assert.match(report.outcome.reasons.at(-1)!, /stopped.*disk full/);
   assert.ok(report.fix && report.reproTest);
+});
+
+test('innocent deploy during a payment outage: no confirmed commit, no fix, the outage named with next checks', async () => {
+  const c = makeRepo({ outage: true });
+  const hyps = JSON.stringify({ hypotheses: [
+    { kind: 'code_change', title: 'checkout change broke payments', rationale: 'deploy timing', suspectSha: c.bug.slice(0, 7) },
+    { kind: 'infrastructure', title: 'payment provider outage', rationale: 'upstream 503s' },
+  ] });
+  const { report, llm } = await run(c, { 'propose hypotheses': hyps });
+  const o = report.outcome;
+  assert.equal(o.status, 'inconclusive', o.reasons.join('\n'));
+  assert.equal(o.confirmedSha, undefined);
+  assert.equal(report.fix, undefined);
+  assert.equal(o.leading?.kind, 'infrastructure');
+  assert.ok((o.nextChecks ?? []).length > 0);
+  assert.match(o.reasons.join('\n'), /ruled out.*previous release/i);
+  assert.equal(llm.prompts['write fix'], undefined);
+});
+
+test('unknown release: the case is still worked, the gap is stated and confidence is capped', async () => {
+  const c = makeRepo({ rename: false, release: 'deadbee' });
+  const { report } = await run(c, { 'write fix': fix({ 'src/discounts.js': FIXED }) });
+  assert.equal(report.outcome.confirmedSha, c.bug);
+  assert.equal(report.outcome.causeConfidence, 'medium');
+  assert.match(report.outcome.reasons.join('\n'), /no deploy record/);
 });
 });

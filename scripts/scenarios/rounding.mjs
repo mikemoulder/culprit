@@ -7,6 +7,7 @@ export const scenario = {
   commits: [
     {
       author: 'Priya Natarajan <priya@embergoods.dev>',
+      guilty: true,
       message: 'refactor(pricing): compute totals in dollars for readability\n\nWorking in cents everywhere made the pricing code hard to review.\nConvert to dollars once, do the math, convert back at the end.',
       edit(files) {
         files['src/pricing.js'] = files['src/pricing.js'].replace(

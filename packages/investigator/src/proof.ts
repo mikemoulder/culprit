@@ -139,12 +139,25 @@ export interface Observations {
   fixAttempted: boolean;
   fix?: { treeHash?: string };
   fixNote?: string;
+  /** Gaps in scope (e.g. an alert release with no deploy record): stated on every outcome, and they cap confidence. */
+  caveats?: string[];
+  /** Without a confirmed cause: what was ruled out, the favoured explanation and what to check next. */
+  context?: { reasons: string[]; leading?: Outcome['leading']; nextChecks?: string[] };
 }
 
 const s7 = (sha?: string) => sha?.slice(0, 7) ?? '?';
 const ref = (r: TestRun): RunRef => ({ label: r.label, sha: r.sha, passed: r.passed, role: r.role! });
 
 export function decideOutcome(o: Observations): Outcome {
+  const out = decideCore(o);
+  const caveats = o.caveats ?? [];
+  const withContext = out.confirmedSha || !o.context ? out
+    : { ...out, reasons: [...out.reasons, ...o.context.reasons], leading: o.context.leading, nextChecks: o.context.nextChecks };
+  if (!caveats.length) return withContext;
+  return { ...withContext, causeConfidence: withContext.causeConfidence === 'high' ? 'medium' : withContext.causeConfidence, reasons: [...withContext.reasons, ...caveats] };
+}
+
+function decideCore(o: Observations): Outcome {
   const base = { deploySha: o.deploySha, suspectedSha: o.suspectedSha, parentSha: o.parentSha, fixReadiness: 'not_attempted' as const };
   const inconclusive = (...reasons: string[]): Outcome => ({ ...base, status: 'inconclusive', causeConfidence: 'low', headline: 'No cause confirmed.', reasons });
   const correlated = (reason: string): Outcome => o.suspectedSha

@@ -12,6 +12,7 @@ export interface Summary {
   durationMs?: number;
   outcome?: {
     status: OutcomeStatus; headline: string; reasons: string[];
+    leading?: { kind: string; title: string; evidence: string[] }; nextChecks?: string[];
     causeConfidence: 'high' | 'medium' | 'low'; fixReadiness: 'verified' | 'unverified' | 'not_attempted';
     confirmed?: string; suspected?: string; legacy: boolean;
   } | null;

@@ -324,3 +324,8 @@ a.btn.primary { color: var(--on-bright); }
   .case-proof li { grid-template-columns: 22px minmax(0, 1fr); }
   .case-proof li > .mono { grid-column: 2; }
 }
+.hyp-ev li.unknown { color: var(--ink-3); font-style: italic; }
+.hyp.unknown .hyp-mark { border-style: dotted; }
+.verdict-next { margin-top: 14px; }
+.verdict-next h3 { font-size: var(--fs-label, 11px); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 500; margin: 0 0 6px; }
+.verdict-next ol { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; }

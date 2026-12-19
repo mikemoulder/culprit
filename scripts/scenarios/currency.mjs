@@ -7,6 +7,7 @@ export const scenario = {
   commits: [
     {
       author: 'Marco Rossi <marco@embergoods.dev>',
+      guilty: true,
       message: 'config: allow overriding store currency via env for EU launch\n\nThe EU storefront will run the same build with CURRENCY=eur.',
       edit(files) {
         files['src/config.js'] = files['src/config.js'].replace(

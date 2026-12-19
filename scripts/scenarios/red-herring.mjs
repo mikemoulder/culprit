@@ -9,6 +9,7 @@ export const scenario = {
   commits: [
     {
       author: 'Lena Fischer <lena@embergoods.dev>',
+      guilty: true,
       message: 'discounts: normalize codes from mobile clients\n\nThe apps send codes with stray whitespace and mixed case.\nNormalize once at the boundary.',
       edit: editDiscounts,
     },

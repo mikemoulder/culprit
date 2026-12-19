@@ -3,10 +3,10 @@ import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
 import { Llm, extractCode, hedged } from './llm.js';
 import { checkFixPaths, fixAllowlist } from './patch.js';
-import { OUTCOME_LABEL, clearedBecause, decideOutcome, failureRelevance, isBrokenTest, type ProductionError } from './proof.js';
+import { OUTCOME_LABEL, clearedBecause, decideOutcome, failureRelevance, isBrokenTest, messageCore, type ProductionError } from './proof.js';
 import { Sandbox, summarizeRun } from './sandbox.js';
 import { commitsBetween, fileAt, git, groupErrors, parentOf, readDeploys, readLogs, releaseStats } from './sources.js';
-import type { Alert, Commit, Deploy, Emit, ErrorSignature, Evidence, Hypothesis, HypothesisKind, Outcome, Report, RunRole, TestRun, TimelineItem } from './types.js';
+import type { Alert, Commit, Deploy, Emit, ErrorSignature, Evidence, Hypothesis, HypothesisKind, LogEvent, Outcome, Report, RunRole, TestRun, TimelineItem } from './types.js';
 
 export interface InvestigateOptions {
   /** Where sandboxes live. Defaults to <repo>/../.culprit-work/<alert id>. */
@@ -178,6 +178,8 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     parentSha = suspect ? parentOf(repo, suspect.sha) ?? undefined : undefined;
     const pathFiles = sig.stackFiles;
     const observed = {
+      caveats: c.releaseNote ? [c.releaseNote] : undefined,
+      context: explainWithoutCause(hypotheses, c, sig, suspectCommits.length === 0),
       deploySha: c.badDeploy.sha, suspectedSha: suspect?.sha, parentSha, order: c.candidates.map((c) => c.sha), merges,
       production, pathFiles, repro, reproNote, bisectNote, runs: proofRuns, fixAttempted: false,
     };
@@ -245,6 +247,44 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
   }
 }
 
+const KIND_NAME: Record<HypothesisKind, string> = {
+  code_change: 'a code change', config_change: 'a configuration change', dependency_change: 'a dependency change', traffic_or_data: 'traffic or input data', infrastructure: 'a failing dependency or infrastructure',
+};
+
+/**
+ * For a case without a confirmed commit: what was ruled out and why, the explanation the evidence
+ * favours (only when no code change is left standing), what could not be judged, and what to check next.
+ */
+function explainWithoutCause(hypotheses: Hypothesis[], ctx: Context, sig: ErrorSignature, noCodeSuspect: boolean): NonNullable<Parameters<typeof decideOutcome>[0]['context']> {
+  const reasons: string[] = [];
+  for (const h of hypotheses.filter((x) => x.kind === 'code_change' && x.status === 'eliminated')) {
+    const why = h.evidence.find((e) => !e.supports && !e.unknown);
+    reasons.push(`${h.suspectSha?.slice(0, 7)} ruled out: ${why?.summary ?? 'the evidence does not support it'}.`);
+  }
+  const lead = noCodeSuspect ? hypotheses.filter((x) => x.kind !== 'code_change' && x.status === 'supported').sort((a, b) => score(b) - score(a))[0] : undefined;
+  const leadEvidence = lead?.evidence.filter((e) => e.supports && !e.unknown).map((e) => e.summary) ?? [];
+  if (lead) reasons.push(`The evidence favours ${KIND_NAME[lead.kind]}: ${leadEvidence.join('; ')}.`);
+  else if (noCodeSuspect) reasons.push('No other explanation is supported by the evidence either.');
+  const unknown = hypotheses.filter((x) => x.status === 'unknown');
+  if (unknown.length) reasons.push(`Not enough evidence to judge: ${unknown.map((x) => x.title.toLowerCase()).join('; ')}.`);
+
+  const prev = ctx.lastGood?.shortSha, d7 = ctx.badDeploy.shortSha;
+  const before = prev ? sig.releases[prev] ?? 0 : 0;
+  const next: string[] = [];
+  if (lead?.kind === 'infrastructure') {
+    const failed = ctx.upstream.filter(upFailed);
+    const services = [...new Set(failed.map((l) => l.upstream!.service))];
+    if (services.length) next.push(`Check the status of ${services.join(', ')}: the provider's status page and your dependency dashboards.`);
+    if (failed[0] && failed[0].ts < ctx.badDeploy.ts) next.push(`Compare ${services.join(', ')} error rate and latency around ${failed[0].ts.slice(11, 19)}, when the failures began, ${secs(failed[0].ts, ctx.badDeploy.ts)}s before the deploy.`);
+    next.push('Consider retries with backoff or a circuit breaker on that call path, so an outage degrades instead of failing checkouts.');
+  } else if (lead?.kind === 'traffic_or_data') next.push('Inspect the failing requests for an input shape the code does not handle, and compare client versions before and after the alert.');
+  else if (lead?.kind === 'config_change') next.push('Diff the runtime configuration of the two releases, including environment variables kept outside the repo.');
+  else if (lead?.kind === 'dependency_change') next.push('Compare resolved dependency versions between the two releases.');
+  if (noCodeSuspect && before) next.push(`Rolling back ${d7} is unlikely to help: the same error was already happening on ${prev}.${lead ? '' : ' Investigate the deploy before it.'}`);
+  if (!lead && noCodeSuspect) next.push('Add the missing signals (dependency calls, deploy records, a longer log window) and run Culprit again.');
+  return { reasons, leading: lead ? { kind: lead.kind, title: lead.title, evidence: leadEvidence } : undefined, nextChecks: next.length ? next : undefined };
+}
+
 /** Hypothesis statuses follow the outcome: "confirmed" only through the gate, eliminations only from recorded runs. */
 function applyOutcome(hypotheses: Hypothesis[], outcome: Outcome, ctx: Context, runs: TestRun[], repro: Report['reproTest'], emit: Emit) {
   const confirmed = outcome.confirmedSha;
@@ -278,35 +318,60 @@ function hasMerges(repo: string, from: string | undefined, to: string): boolean 
 
 // ---------------------------------------------------------------------------------
 
-interface Context {
+export interface Context {
   repo: string;
   signatures: ErrorSignature[];
   deploys: Deploy[];
   badDeploy: Deploy;
+  /** The deploy before the failing one, healthy or not. */
   lastGood?: Deploy;
   candidates: Commit[];
   stats: ReturnType<typeof releaseStats>;
+  /** Calls to dependencies in the window, from the service's own logs. */
+  upstream: LogEvent[];
+  /** Set when the alert's release has no deploy record. */
+  releaseNote?: string;
 }
 
-function gather(alert: Alert): Context {
-  const logs = readLogs(alert.logFile);
+/**
+ * Evidence scoped to the alert: logs up to the alert time and from the previous deploy on, errors on
+ * the alert's route only, and the alert's own signature when the source names one. A release with
+ * no deploy record is flagged, not silently replaced.
+ */
+export function gather(alert: Alert): Context {
+  const logs = readLogs(alert.logFile).filter((l) => l.ts <= alert.ts);
   const deploys = readDeploys(alert.deploysFile).filter((d) => d.ts <= alert.ts).sort((a, b) => a.ts.localeCompare(b.ts));
-  const badDeploy = [...deploys].reverse().find((d) => d.shortSha === alert.release || d.sha.startsWith(alert.release)) ?? deploys.at(-1);
+  const matched = [...deploys].reverse().find((d) => d.shortSha === alert.release || (alert.release.length >= 7 && d.sha.startsWith(alert.release)));
+  const badDeploy = matched ?? deploys.at(-1);
   if (!badDeploy) throw new Error('No deploy records found before the alert.');
-  const stats = releaseStats(logs);
-  // Last deploy before the bad one whose release served traffic without server errors.
-  const lastGood = [...deploys].reverse().find((d) => d.ts < badDeploy.ts && d.sha !== badDeploy.sha && (stats[d.shortSha]?.errors5xx ?? 0) === 0);
-  const signatures = groupErrors(logs.filter((l) => l.ts >= (lastGood?.ts ?? '')), alert.repo);
+  const releaseNote = matched ? undefined : `The alert's release "${alert.release}" has no deploy record, so Culprit investigated the latest deploy ${badDeploy.shortSha} instead; the link between the two is not verified.`;
+  const lastGood = [...deploys].reverse().find((d) => d.ts < badDeploy.ts && d.sha !== badDeploy.sha);
+  const route = alert.signal.route;
+  const onRoute = (l: LogEvent) => !route || l.route === route;
+  const window = logs.filter((l) => l.ts >= (lastGood?.ts ?? ''));
+  let signatures = groupErrors(window.filter(onRoute), alert.repo);
+  const want = alert.signature;
+  if (want) {
+    const match = (g: ErrorSignature) => (!want.name || g.name === want.name) && (!want.code || g.code === want.code) && (!want.message || messageCore(g.message) === messageCore(want.message));
+    signatures = [...signatures.filter(match), ...signatures.filter((g) => !match(g))];
+  }
+  const stats = releaseStats(logs.filter(onRoute));
+  const upstream = window.filter((l) => l.upstream);
   const candidates = commitsBetween(alert.repo, lastGood?.sha, badDeploy.sha);
-  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats };
+  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, releaseNote };
 }
 
 function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
   const items: TimelineItem[] = [];
-  if (ctx.lastGood) items.push({ ts: ctx.lastGood.ts, kind: 'deploy', title: `Deploy ${ctx.lastGood.shortSha} (last healthy release)`, ref: ctx.lastGood.sha });
-  for (const c of ctx.candidates) items.push({ ts: c.date, kind: 'commit', title: `${c.shortSha} ${c.subject}`, ref: c.sha, author: c.author.replace(/ <.*>/, '') });
-  items.push({ ts: ctx.badDeploy.ts, kind: 'deploy', title: `Deploy ${ctx.badDeploy.shortSha}`, ref: ctx.badDeploy.sha });
   const sig = ctx.signatures[0];
+  if (ctx.lastGood) {
+    const before = sig?.releases[ctx.lastGood.shortSha] ?? 0;
+    items.push({ ts: ctx.lastGood.ts, kind: 'deploy', title: `Deploy ${ctx.lastGood.shortSha} (previous release${before ? `, ${before} of these errors` : ', healthy'})`, ref: ctx.lastGood.sha });
+  }
+  for (const c of ctx.candidates) items.push({ ts: c.date, kind: 'commit', title: `${c.shortSha} ${c.subject}`, ref: c.sha, author: c.author.replace(/ <.*>/, '') });
+  items.push({ ts: ctx.badDeploy.ts, kind: 'deploy', title: `Deploy ${ctx.badDeploy.shortSha}${ctx.releaseNote ? ' (latest deploy; the alert names an unknown release)' : ''}`, ref: ctx.badDeploy.sha });
+  const failedUp = ctx.upstream.filter(upFailed);
+  if (failedUp.length) items.push({ ts: failedUp[0].ts, kind: 'first_error', title: `First failed call to ${failedUp[0].upstream!.service}: ${upDescribe(failedUp[0])}` });
   if (sig) {
     items.push({ ts: sig.firstSeen, kind: 'first_error', title: `First ${sig.name}${sig.code ? ` (${sig.code})` : ''}: ${sig.message.slice(0, 90)}` });
     const s = ctx.stats[ctx.badDeploy.shortSha];
@@ -315,6 +380,10 @@ function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
   items.push({ ts: alert.ts, kind: 'alert', title: `Alert: ${alert.title}` });
   return items.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
+
+const upFailed = (l: LogEvent) => Boolean(l.upstream?.error) || (l.upstream?.status ?? 0) >= 500;
+const upDescribe = (l: LogEvent) => (l.upstream?.error ? l.upstream.error : `HTTP ${l.upstream?.status}`);
+const secs = (a: string, b: string) => Math.round(Math.abs(Date.parse(a) - Date.parse(b)) / 1000);
 
 const KINDS: HypothesisKind[] = ['code_change', 'config_change', 'dependency_change', 'traffic_or_data', 'infrastructure'];
 
@@ -356,28 +425,34 @@ JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|
       hyps.push({ id: `h${hyps.length + 1}`, kind: 'code_change', title: `Regression in ${c.shortSha} "${c.subject}"`, rationale: 'Shipped in the failing deploy.', suspectSha: c.sha, status: 'open', evidence: [] });
     }
   }
-  for (const k of ['config_change', 'traffic_or_data'] as const) {
-    if (!hyps.some((h) => h.kind === k)) hyps.push({ id: `h${hyps.length + 1}`, kind: k, title: k === 'config_change' ? 'Configuration change' : 'Unusual traffic or input data', rationale: 'Baseline alternative to a code regression.', status: 'open', evidence: [] });
+  const BASELINE = { config_change: 'Configuration change', traffic_or_data: 'Unusual traffic or input data', infrastructure: 'A dependency or the infrastructure is failing' } as const;
+  for (const k of Object.keys(BASELINE) as (keyof typeof BASELINE)[]) {
+    if (!hyps.some((h) => h.kind === k)) hyps.push({ id: `h${hyps.length + 1}`, kind: k, title: BASELINE[k], rationale: 'Baseline alternative to a code regression.', status: 'open', evidence: [] });
   }
   return { items: hyps, modelError };
 }
 
-/** Deterministic checks: each hypothesis is supported or eliminated by evidence, not by the model's opinion. */
-function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature) {
+/** Deterministic checks: each hypothesis is supported, ruled out, or left unknown by evidence, not by the model's opinion. */
+export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature) {
   const ev = (e: Evidence) => h.evidence.push(e);
   const changed = ctx.candidates.flatMap((c) => c.files);
-  const goodRelease = ctx.lastGood?.shortSha;
-  const good = goodRelease ? ctx.stats[goodRelease] : undefined;
+  const prev = ctx.lastGood?.shortSha;
+  const good = prev ? ctx.stats[prev] : undefined;
   const bad = ctx.stats[ctx.badDeploy.shortSha];
+  const before = prev ? sig.releases[prev] ?? 0 : 0;
+  const deployedAt = ctx.badDeploy.ts;
 
   switch (h.kind) {
     case 'code_change': {
       const c = ctx.candidates.find((x) => x.sha === h.suspectSha)!;
-      const overlap = c.files.filter((f) => sig.stackFiles.includes(f));
-      const onlyNew = Object.keys(sig.releases).every((r) => r === ctx.badDeploy.shortSha);
-      ev({ kind: 'deploy', summary: onlyNew ? `Errors appear only on release ${ctx.badDeploy.shortSha}${ctx.badDeploy.sha === c.sha ? ' (this commit)' : `, which first shipped ${c.shortSha}`}; ${goodRelease ? `none on ${goodRelease}` : 'no earlier errors'}` : `Errors also occur on releases without ${c.shortSha}: ${Object.keys(sig.releases).join(', ')}`, ref: ctx.badDeploy.sha, supports: onlyNew });
+      const elsewhere = Object.keys(sig.releases).filter((r) => r !== ctx.badDeploy.shortSha);
+      if (before) ev({ kind: 'deploy', summary: `The same error already occurs on the previous release ${prev} (${before} times), before ${c.shortSha} shipped`, ref: ctx.lastGood!.sha, supports: false });
+      else if (elsewhere.length) ev({ kind: 'deploy', summary: `Errors also occur on releases without ${c.shortSha}: ${elsewhere.join(', ')}`, supports: false });
+      else ev({ kind: 'deploy', summary: `Errors appear only on release ${ctx.badDeploy.shortSha}${ctx.badDeploy.sha === c.sha ? ' (this commit)' : `, which first shipped ${c.shortSha}`}; ${prev ? `none on ${prev}` : 'no earlier release to compare'}`, ref: ctx.badDeploy.sha, supports: true });
+      if (sig.firstSeen < deployedAt) ev({ kind: 'log', summary: `The first ${sig.name} is at ${sig.firstSeen.slice(11, 19)}, ${secs(sig.firstSeen, deployedAt)}s before ${ctx.badDeploy.shortSha} was deployed`, supports: false });
       // The stack may not touch the changed file directly (e.g. a bad value computed upstream).
       // Ask: does the changed file feed a file in the stack trace?
+      const overlap = c.files.filter((f) => sig.stackFiles.includes(f));
       const upstream = overlap.length ? [] : c.files.filter((f) => SOURCE_FILE.test(f) && sig.stackFiles.some((s) => importsFrom(ctx, s, f)));
       if (overlap.length) ev({ kind: 'diff', summary: `Changed ${overlap.join(', ')}, which is in the failing stack trace`, ref: c.sha, supports: true });
       else if (upstream.length) ev({ kind: 'diff', summary: `Changed ${upstream.join(', ')}, which feeds data into the failing code path (${sig.stackFiles.slice(0, 2).join(' → ')})`, ref: c.sha, supports: true });
@@ -390,7 +465,7 @@ function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature) {
       const cfg = changed.filter((f) => CONFIG_FILE.test(f));
       ev(cfg.length
         ? { kind: 'diff', summary: `Config files changed in the failing deploy: ${cfg.join(', ')}`, supports: true }
-        : { kind: 'diff', summary: `No config or environment files changed between ${goodRelease ?? 'the last deploy'} and ${ctx.badDeploy.shortSha}`, supports: false });
+        : { kind: 'diff', summary: `No config or environment files changed between ${prev ?? 'the last deploy'} and ${ctx.badDeploy.shortSha} (runtime settings outside the repo are not visible to Culprit)`, supports: false });
       if (/config/i.test(sig.message)) ev({ kind: 'log', summary: 'Error message mentions configuration', supports: true });
       break;
     }
@@ -402,28 +477,40 @@ function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature) {
       break;
     }
     case 'traffic_or_data': {
-      if (good && bad) {
+      if (good?.requests && bad?.requests) {
         const rate = (s: typeof good) => s.requests / Math.max(1, (Date.parse(s.last) - Date.parse(s.first)) / 1000);
         const ratio = rate(bad) / Math.max(rate(good), 0.001);
         const similar = ratio < 2;
-        ev({ kind: 'stat', summary: `Request rate ${rate(bad).toFixed(1)}/s on ${ctx.badDeploy.shortSha} vs ${rate(good).toFixed(1)}/s on ${goodRelease} (${similar ? 'similar' : `${ratio.toFixed(1)}x higher`})`, supports: !similar });
-        ev({ kind: 'stat', summary: `Previous release served ${good.requests} requests with ${good.errors5xx} server errors; the same kind of traffic fails on the new release`, supports: good.errors5xx > 0 });
+        ev({ kind: 'stat', summary: `Request rate ${rate(bad).toFixed(1)}/s on ${ctx.badDeploy.shortSha} vs ${rate(good).toFixed(1)}/s on ${prev} (${similar ? 'similar' : `${ratio.toFixed(1)}x higher`}); request shapes are not compared`, supports: !similar });
       } else {
-        ev({ kind: 'stat', summary: 'No baseline traffic to compare against', supports: true });
+        ev({ kind: 'stat', summary: `No baseline traffic on ${prev ?? 'an earlier release'} to compare against`, supports: false, unknown: true });
       }
       break;
     }
     case 'infrastructure': {
-      const infra = /ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|out of memory|ENOSPC|socket hang up/i.test(sig.message + sig.sampleStack);
-      ev(infra
-        ? { kind: 'log', summary: 'Error indicates a network or resource failure', supports: true }
-        : { kind: 'log', summary: `Errors are application exceptions (${sig.name}) thrown from app code (${sig.stackFiles[0] ?? 'unknown'}), not network or resource failures`, supports: false });
+      const up = ctx.upstream;
+      const failed = up.filter(upFailed);
+      if (failed.length) {
+        const byService = [...new Set(failed.map((l) => l.upstream!.service))];
+        const kinds = [...new Set(failed.map(upDescribe))].join(', ');
+        ev({ kind: 'log', summary: `${failed.length} of ${up.length} calls to ${byService.join(', ')} failed (${kinds}) in the window`, supports: true });
+        if (failed[0].ts < deployedAt) ev({ kind: 'log', summary: `Calls to ${failed[0].upstream!.service} began failing at ${failed[0].ts.slice(11, 19)}, ${secs(failed[0].ts, deployedAt)}s before ${ctx.badDeploy.shortSha} was deployed`, supports: true });
+      } else if (up.length) {
+        ev({ kind: 'log', summary: `All ${up.length} calls to ${[...new Set(up.map((l) => l.upstream!.service))].join(', ')} in the window succeeded`, supports: false });
+      } else if (/^(TypeError|ReferenceError|RangeError|SyntaxError|AssertionError)$/.test(sig.name)) {
+        ev({ kind: 'log', summary: `The errors are programming errors (${sig.name}) thrown from app code (${sig.stackFiles[0] ?? 'unknown'}), and the logs show no failing dependency`, supports: false });
+      } else if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNRESET|socket hang up|timed? ?out|unavailable|unreachable|\b50[234]\b/i.test(`${sig.code ?? ''} ${sig.message}`)) {
+        ev({ kind: 'log', summary: `The error reads like a dependency failure (${sig.code ?? sig.message.slice(0, 60)}), but the logs carry no dependency calls to confirm it`, supports: true });
+      } else {
+        ev({ kind: 'log', summary: 'The logs carry no dependency calls, so a dependency failure can be neither confirmed nor ruled out', supports: false, unknown: true });
+      }
       break;
     }
   }
-  const forCount = h.evidence.filter((e) => e.supports).length;
-  const against = h.evidence.length - forCount;
-  h.status = forCount > 0 && against === 0 ? 'supported' : forCount > against ? 'supported' : 'eliminated';
+  const known = h.evidence.filter((e) => !e.unknown);
+  const forCount = known.filter((e) => e.supports).length;
+  const against = known.length - forCount;
+  h.status = !known.length ? 'unknown' : forCount > against || (forCount > 0 && against === 0) ? 'supported' : 'eliminated';
 }
 
 function importsFrom(ctx: Context, stackFile: string, changedFile: string): boolean {
@@ -433,7 +520,7 @@ function importsFrom(ctx: Context, stackFile: string, changedFile: string): bool
   return new RegExp(`from\\s+['"][^'"]*${base}(\\.m?js|\\.ts)?['"]`).test(src);
 }
 
-const score = (h: Hypothesis) => h.evidence.filter((e) => e.supports).length - h.evidence.filter((e) => !e.supports).length;
+const score = (h: Hypothesis) => h.evidence.filter((e) => e.supports && !e.unknown).length - h.evidence.filter((e) => !e.supports && !e.unknown).length;
 
 // ---------------------------------------------------------------------------------
 
@@ -655,6 +742,8 @@ async function summarize(llm: LlmClient, alert: Alert, sig: ErrorSignature, outc
     ...outcome.reasons.map((r) => `Fact: ${r}`),
     outcome.fixReadiness === 'verified' && fix ? `Verified fix: ${fix.summary}` : 'No verified fix.',
     `Ruled out: ${hyps.filter((h) => h.status === 'eliminated').map((h) => h.title).join('; ') || 'nothing'}`,
+    ...(outcome.leading ? [`Favoured explanation (not a code change): ${outcome.leading.title}`] : []),
+    ...(outcome.nextChecks ?? []).map((x) => `Next check: ${x}`),
   ].join('\n');
   return llm.chat({
     purpose: 'write root cause summary',
@@ -676,6 +765,6 @@ export function factualSummary(alert: Alert, sig: ErrorSignature, outcome: Outco
     case 'correlated':
       return `${err}. The likeliest cause is ${c}, from deploy timing and the stack trace, but it is not proven: ${outcome.reasons[0]}`;
     default:
-      return `${err}. No cause is confirmed: ${outcome.reasons[0]}`;
+      return `${err}. No commit is confirmed as the cause: ${outcome.reasons[0]}${outcome.leading ? ` The evidence favours ${KIND_NAME[outcome.leading.kind]}: ${outcome.leading.evidence.join('; ')}.` : ''}${outcome.nextChecks?.[0] ? ` Next: ${outcome.nextChecks[0]}` : ''}`;
   }
 }

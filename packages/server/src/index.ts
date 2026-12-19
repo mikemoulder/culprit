@@ -68,7 +68,7 @@ const summary = (i: Investigation) => {
   return {
     id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status, durationMs: r?.durationMs,
     outcome: o ? {
-      status: o.status, headline: o.headline, reasons: o.reasons, causeConfidence: o.causeConfidence, fixReadiness: o.fixReadiness,
+      status: o.status, headline: o.headline, reasons: o.reasons, leading: o.leading, nextChecks: o.nextChecks, causeConfidence: o.causeConfidence, fixReadiness: o.fixReadiness,
       confirmed: s7(o.confirmedSha), suspected: s7(o.suspectedSha), legacy: o.legacy ?? false,
     } : null,
     suspectSubject: r?.suspectSubject, suspectAuthor: r?.suspectAuthor, parent: s7(r?.parentSha),

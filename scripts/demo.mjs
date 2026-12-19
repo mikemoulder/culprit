@@ -19,6 +19,10 @@ const LOG_FILE = join(DEMO, 'logs/shop.jsonl');
 const DEPLOYS = join(DEMO, 'deploys.jsonl');
 const ALERTS = join(DEMO, 'alerts.jsonl');
 const PORT = Number(process.env.SHOP_PORT ?? 4100);
+const GATEWAY_PORT = Number(process.env.GATEWAY_PORT ?? 4101);
+// Ground truth for scripts/reliability.sh: which commit really caused each incident (or none).
+// The investigator never reads it. It lives outside .culprit/demo so it survives resets.
+const TRUTH = join(ROOT, '.culprit/truth.jsonl');
 
 // Optional GitHub mirror of the demo repo, so Culprit can open real fix PRs.
 // Set DEMO_REMOTE (env or the project .env), e.g. https://github.com/you/ember-goods.git
@@ -122,13 +126,35 @@ const HISTORY = [
 ];
 
 let server = null;
+let gateway = null;
+
+/** The payment provider runs as its own process, so an outage is real to the shop. */
+async function startGateway() {
+  if (gateway) return;
+  gateway = spawn(process.execPath, [join(ROOT, 'scripts/gateway.mjs')], { env: { ...process.env, GATEWAY_PORT: String(GATEWAY_PORT) }, stdio: ['ignore', 'ignore', 'inherit'] });
+  for (let i = 0; i < 50; i++) {
+    try { await setGatewayMode('ok'); return; } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('gateway did not start');
+}
+async function setGatewayMode(mode) {
+  const res = await fetch(`http://127.0.0.1:${GATEWAY_PORT}/__mode`, { method: 'POST', body: JSON.stringify({ mode }) });
+  if (!res.ok) throw new Error(`gateway mode: ${res.status}`);
+}
+async function stopGateway() {
+  if (!gateway) return;
+  const g = gateway; gateway = null;
+  g.kill(); await new Promise((r) => g.once('exit', r));
+}
 
 async function startShop() {
   await stopShop();
+  await startGateway();
   const sha = git(['rev-parse', 'HEAD']);
   server = spawn(process.execPath, ['src/server.js'], {
     cwd: REPO,
-    env: { ...process.env, PORT: String(PORT), LOG_FILE, RELEASE_SHA: sha.slice(0, 7) },
+    env: { ...process.env, PORT: String(PORT), LOG_FILE, RELEASE_SHA: sha.slice(0, 7), PAYMENT_GATEWAY_URL: `http://127.0.0.1:${GATEWAY_PORT}`, PAYMENT_TIMEOUT_MS: '1500' },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   for (let i = 0; i < 50; i++) {
@@ -215,14 +241,22 @@ async function incident(name) {
   await startShop();
   const pre = await traffic(Number(process.env.PRE_SECONDS ?? 5));
   console.log(`pre-incident traffic: ${JSON.stringify(pre)}`);
+  if (scenario.outage) {
+    // The provider starts failing while the previous release is still serving.
+    await setGatewayMode(scenario.outage.mode);
+    const during = await traffic(Number(process.env.OUTAGE_LEAD_SECONDS ?? scenario.outage.leadSeconds ?? 4));
+    console.log(`payment provider ${scenario.outage.mode}: ${JSON.stringify(during)}`);
+  }
   // Bad commits were authored a little while ago and merged now, like a real PR.
   let minutesAgo = 20 + 7 * scenario.commits.length;
+  let guilty = null;
   for (const c of scenario.commits) {
     const before = readTree(); const after = { ...before };
     c.edit(after); writeTree(before, after);
     // Authored a while ago, merged to main just now (committer date = merge time).
     const sha = commit(c.message, c.author, new Date(Date.now() - minutesAgo * 60000).toISOString(), new Date().toISOString());
     minutesAgo -= 7;
+    if (c.guilty) guilty = sha;
     console.log(`committed ${sha.slice(0, 7)} ${c.message.split('\n')[0]}`);
   }
   pushMirror(false);
@@ -233,6 +267,7 @@ async function incident(name) {
   console.log(`post-deploy traffic: ${JSON.stringify(stats)}`);
   await stopShop();
   const alert = fireAlert(scenario.title, stats, deploy.shortSha);
+  appendFileSync(TRUTH, JSON.stringify({ alertId: alert.id, scenario: name, expect: guilty }) + '\n');
   console.log(`ALERT ${alert.id}: ${alert.title} (error rate ${alert.signal.errorRate})`);
   const webhook = process.env.CULPRIT_WEBHOOK;
   if (webhook) await fetch(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(alert) }).catch((e) => console.error('webhook failed:', e.message));
@@ -248,4 +283,5 @@ try {
   else { console.log('usage: demo.mjs seed | incident <scenario> | traffic [s] | reset'); process.exitCode = 1; }
 } finally {
   await stopShop();
+  await stopGateway();
 }
