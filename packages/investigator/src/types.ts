@@ -87,12 +87,26 @@ export interface Evidence {
   supports: boolean;
 }
 
+/** What a run was for. Only runs with a role count as proof; rejected attempts carry none. */
+export type RunRole =
+  | 'parent' | 'suspect' | 'deploy' | 'bisect' | 'last_healthy'
+  | 'baseline_suite' | 'clean_repro' | 'clean_suite';
+
 export interface TestRun {
   label: string;
   sha: string;
   passed: boolean;
   durationMs: number;
   output: string;
+  role?: RunRole;
+  /** True when the checkout carried the candidate patch. */
+  patched?: boolean;
+  exitCode?: number | null;
+  timedOut?: boolean;
+  /** Set when the process could not be started at all. */
+  spawnError?: string;
+  /** How the process was contained: bwrap (no network, no home) or env (minimal environment only). */
+  isolation?: 'bwrap' | 'env';
 }
 
 export interface LlmCall {
@@ -106,24 +120,76 @@ export interface LlmCall {
   finishReason?: string;
 }
 
+export type OutcomeStatus = 'verified_fix' | 'cause_confirmed' | 'correlated' | 'inconclusive';
+export type FixReadiness = 'verified' | 'unverified' | 'not_attempted';
+
+/** A recorded run, by reference, as the outcome cites it. */
+export interface RunRef { label: string; sha: string; passed: boolean; role: RunRole }
+
+/**
+ * The single verdict every surface reads. Derived from recorded runs by decideOutcome();
+ * nothing else may decide whether a cause is confirmed or a fix is verified.
+ */
+export interface Outcome {
+  status: OutcomeStatus;
+  /** Best candidate from correlation or bisect, proven or not. */
+  suspectedSha?: string;
+  /** Set only when the proof gate passed. */
+  confirmedSha?: string;
+  parentSha?: string;
+  deploySha: string;
+  causeConfidence: 'high' | 'medium' | 'low';
+  fixReadiness: FixReadiness;
+  /** One sentence for headers and lists. */
+  headline: string;
+  /** Why the outcome is what it is, one fact per line, from the recorded runs. */
+  reasons: string[];
+  /** The runs the cause rests on, when the gate passed. */
+  proof?: {
+    parent: RunRef; suspect: RunRef; deploy: RunRef;
+    /** same_error: the test raises the production error. same_path: an assertion fails in code on the failing path. */
+    relevance: 'same_error' | 'same_path';
+    relevanceDetail: string;
+  };
+  /** Independent re-verification of the exported patch on a clean checkout of the deploy. */
+  fixCheck?: { repro: RunRef; suite: RunRef; baseline: RunRef; baselineTests: number; suiteTests: number; treeHash: string };
+  /** Saved before the outcome model existed and reconstructed from its events. */
+  legacy?: boolean;
+}
+
 export interface Report {
   alertId: string;
   rootCause: string;
-  guiltySha?: string;
-  guiltySubject?: string;
-  guiltyAuthor?: string;
+  /** True when rootCause was written from the facts without the model. */
+  rootCauseDeterministic?: boolean;
+  outcome: Outcome;
+  /** The suspected commit (see outcome for whether it is proven). */
+  suspectSha?: string;
+  suspectSubject?: string;
+  suspectAuthor?: string;
   parentSha?: string;
   /** The failing deploy's commit; the fix diff applies on top of it. */
   deploySha?: string;
   service?: string;
-  confidence: 'high' | 'medium' | 'low';
-  confidenceReason: string;
-  reproTest?: { path: string; code: string; failsOnGuilty: boolean; passesOnParent: boolean };
-  fix?: { diff: string; verified: boolean; summary: string };
+  reproTest?: { path: string; code: string };
+  /** A candidate fix. Whether it is verified is outcome.fixReadiness, not a field here. */
+  fix?: { diff: string; summary: string; files: string[]; treeHash?: string };
+  /** Every run that counts as proof, in the order it happened. */
+  proofRuns?: TestRun[];
   hypotheses: Hypothesis[];
   timeline: TimelineItem[];
   llmCalls: LlmCall[];
   durationMs: number;
+  /** @deprecated pre-outcome reports only */
+  guiltySha?: string;
+  /** @deprecated pre-outcome reports only */
+  guiltySubject?: string;
+  /** @deprecated pre-outcome reports only */
+  guiltyAuthor?: string;
+  /** @deprecated pre-outcome reports only */
+  confidence?: 'high' | 'medium' | 'low';
+  /** @deprecated pre-outcome reports only */
+  confidenceReason?: string;
 }
 
 export type InvestigationEvent =
