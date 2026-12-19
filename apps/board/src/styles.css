@@ -77,7 +77,7 @@ svg { flex: none; }
 .tone-neutral { color: var(--ink-2); }
 
 /* ── frame ─────────────────────────────────────────────────────────────── */
-.app { height: 100%; display: grid; grid-template-rows: 56px auto minmax(0, 1fr) auto; }
+.app { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px auto minmax(0, 1fr) auto; }
 .topbar { display: flex; align-items: center; gap: var(--s4); padding: 0 var(--s6); border-bottom: 1px solid var(--line); min-height: 56px; }
 .wordmark { display: flex; align-items: center; gap: var(--s2); font-weight: 500; font-size: var(--fs-ui); letter-spacing: -0.01em; }
 .crumbs { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: var(--fs-small); }
@@ -215,9 +215,11 @@ svg { flex: none; }
 .diff .ln.del { background: var(--diff-del); }
 .diff .ln.del .sign { color: var(--fail); }
 .diff .ln.hunk { color: var(--ink-3); background: var(--raised); }
-.diff .ln.file { display: flex; justify-content: space-between; gap: var(--s4); padding: 8px var(--s4); border-bottom: 1px solid var(--line); background: var(--raised); color: var(--ink); position: sticky; left: 0; width: auto; }
-.diff .ln.file em { font-style: normal; }
-.diff .ln.file b { font-weight: 500; }
+.diff { border: 1px solid var(--line); border-radius: var(--r-panel); overflow: hidden; background: var(--surface); }
+.diff .code { border: 0; border-radius: 0; }
+.diff-file { display: flex; justify-content: space-between; gap: var(--s4); padding: 8px var(--s4); border-bottom: 1px solid var(--line); background: var(--raised); font-size: var(--fs-code); }
+.diff-file .mono { overflow-wrap: anywhere; }
+.diff-file b { font: 500 var(--fs-code) var(--mono); }
 .allowance { margin-top: var(--s3); }
 .allowance p { color: var(--ink-2); font-size: var(--fs-small); margin-bottom: 6px; }
 .allowance p .mono { color: var(--ink); }
@@ -321,6 +323,57 @@ svg { flex: none; }
 .row-what .sha { color: var(--ink-2); margin-right: 8px; }
 .row-when { grid-area: when; font-size: var(--fs-label); color: var(--ink-3); white-space: nowrap; text-align: right; }
 .row-alert { grid-area: alert; font-size: var(--fs-small); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ── narrower screens: recompose, never shrink ─────────────────────────── */
+@media (max-width: 1180px) {
+  .main { grid-template-columns: minmax(0, 1fr) 380px; }
+  .case-col { padding: var(--s6); }
+  .reason-col { padding: var(--s6) var(--s5); }
+  .lobby-body { grid-template-columns: minmax(0, 620px); gap: var(--s8); align-content: start; }
+}
+/* one column, the page scrolls; phone order: verdict, proof, fix, causes, timeline, then the rest */
+@media (max-width: 900px) {
+  .app { height: auto; min-height: 100%; grid-template-rows: auto; }
+  .topbar { flex-wrap: wrap; row-gap: 4px; padding: 10px var(--s5); }
+  .incident-title { order: 10; flex-basis: 100%; white-space: normal; }
+  .conn { padding: 8px var(--s5); }
+  .main { display: flex; flex-direction: column; gap: 28px; padding: var(--s5) var(--s5) var(--s8); }
+  .case-col, .reason-col { display: contents; }
+  .main .block, .main .verdict { margin: 0; }
+  .verdict { order: 1; } .o-proof { order: 2; } .o-fix { order: 3; } .o-causes { order: 4; } .o-timeline { order: 5; } .o-ci { order: 6; } .o-repro { order: 7; }
+  .strip { padding: var(--s3) var(--s5); }
+  .calls { order: 3; flex-basis: 100%; flex-direction: column; }
+  .activity { left: var(--s3); right: var(--s3); }
+}
+@media (max-width: 640px) {
+  .crumbs, .timer-label { display: none; }
+  .timer { font-size: 17px; min-width: 0; }
+  .verdict-top { gap: var(--s3); }
+  .verdict-side { grid-column: 1 / -1; }
+  .verdict-cause, .next, .why { margin-left: -52px; }
+  .verdict-face img { width: 40px; height: 40px; }
+  .verdict-face .badge { width: 20px; height: 20px; right: -5px; bottom: -5px; }
+  .verdict-mark { width: 40px; height: 40px; }
+  .verdict-title { font-size: 20px; }
+  .verdict-title .sha { font-size: 17px; }
+  .progress-now { font-size: 22px; }
+  .track { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 10px; }
+  .rail-role, .rail-sha { font-size: var(--fs-small); }
+  .chip { padding: 0 7px; }
+  .runs li { grid-template-columns: auto minmax(0, 1fr); }
+  .runs li > .mono { grid-column: 2; }
+  .diff .ln { grid-template-columns: 34px 34px 20px max-content; }
+  .call { white-space: normal; flex-wrap: wrap; }
+  .lobby-body { padding: var(--s6) var(--s5); }
+  .lobby h1 { font-size: 34px; }
+  .scenarios { grid-template-columns: 1fr; }
+  .case { padding: var(--s5); }
+  .case-proof li { grid-template-columns: 22px minmax(0, 1fr); }
+  .case-proof li > .mono { grid-column: 2; }
+  .earlier li a { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "state when" "what what" "alert alert"; }
+  .row-what { white-space: normal; }
+  .row-alert { white-space: normal; }
+}
 
 /* ── motion: only on a case that was running when opened (DESIGN.md section 7) ── */
 /* a rail node resolves: its dot is re-keyed by state, so it enters once */

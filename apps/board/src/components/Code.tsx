@@ -53,9 +53,10 @@ export function DiffBlock({ diff }: { diff: string }) {
   const added = rows.filter((r) => r.kind === 'add').length, removed = rows.filter((r) => r.kind === 'del').length;
   return (
     <div className="diff">
+      <div className="diff-file"><span className="mono">{rows.flatMap((r) => (r.kind === 'file' ? [r.path] : [])).join(', ')}</span><span><b className="tone-pass">+{added}</b> <b className="tone-fail">−{removed}</b></span></div>
       <pre className="code" aria-label={`Fix diff: ${added} lines added, ${removed} removed`} tabIndex={0}>
         {rows.map((r, i) => r.kind === 'file'
-          ? <div className="ln file" key={i}><span>{r.path}</span><em><b className="tone-pass">+{added}</b> <b className="tone-fail">−{removed}</b></em></div>
+          ? null
           : r.kind === 'hunk'
             ? <div className="ln hunk" key={i}><i /><i /><b className="sign" /><span>{r.text}</span></div>
             : (

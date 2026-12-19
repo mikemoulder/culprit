@@ -246,7 +246,7 @@ function Proof({ s }: { s: BoardState }) {
   const failure = suspectRun && !suspectRun.passed ? firstFailure(suspectRun.output) : null;
   const noRuns = done && s.runs.length === 0;
   return (
-    <section className="block" aria-labelledby="proof-h">
+    <section className="block o-proof" aria-labelledby="proof-h">
       <div className="block-head"><h2 id="proof-h">Proof</h2><span className="count">{s.runs.length ? `${s.runs.length} test runs, each in its own checkout` : ''}</span></div>
       {noRuns ? (
         <p className="placeholder">{s.report && !o?.confirmedSha ? 'No test was run: the evidence ruled out every commit in the deploy before a reproduction was needed. See the verdict.' : 'No test ran before the investigation ended.'}</p>
@@ -295,7 +295,7 @@ function Fix({ s }: { s: BoardState }) {
   const tests = suite ? (suite.output.match(/^# (?:tests|pass) (\d+)/m)?.[1]) : undefined;
   if (s.report && !o?.confirmedSha) return null; // nothing to fix in the code; the verdict says why
   return (
-    <section className="block" aria-labelledby="fix-h">
+    <section className="block o-fix" aria-labelledby="fix-h">
       <div className="block-head">
         <h2 id="fix-h"><Icon m="fix" size="m" /> {verified ? 'Verified fix' : 'Fix'}</h2>
         {verified && <span className="count tone-pass"><Icon m="passed" /> Passes the repro test and the full suite{tests ? ` (${tests} tests)` : ''} on a clean checkout</span>}
@@ -314,7 +314,7 @@ function CiGap({ s }: { s: BoardState }) {
   const g = s.report?.ciGap;
   if (!g) return null;
   return (
-    <section className="block" aria-labelledby="ci-h">
+    <section className="block o-ci" aria-labelledby="ci-h">
       <div className="block-head"><h2 id="ci-h"><Icon m="ciMissed" size="m" /> Why CI missed it</h2></div>
       <p className="prose">
         {g.suite ? `The existing suite ${g.suite.passed ? 'passed' : 'failed'} on the failing deploy${g.suite.tests != null ? ` (${g.suite.tests} tests)` : ''}. ` : ''}
@@ -334,7 +334,7 @@ function Repro({ s }: { s: BoardState }) {
   const reproStep = s.steps.reproduce?.status;
   if (s.report && !s.repro && !s.report.outcome.confirmedSha && s.runs.length === 0) return null;
   return (
-    <section className="block" aria-labelledby="repro-h">
+    <section className="block o-repro" aria-labelledby="repro-h">
       <div className="block-head"><h2 id="repro-h"><Icon m="reproTest" size="m" /> Reproducing test</h2>{s.report?.reproTest && <span className="count mono">{s.report.reproTest.path}</span>}</div>
       {s.repro ? <CodeBlock code={s.repro} label="Reproducing test" /> : (
         <p className="placeholder">{reproStep === 'running' ? 'Writing a test that must fail on the suspect and pass on its parent.'
@@ -385,7 +385,7 @@ function Causes({ s }: { s: BoardState }) {
   const standing = s.hypotheses.filter((h) => h.status !== 'eliminated').sort((a, b) => order[a.status] - order[b.status]);
   const out = s.hypotheses.filter((h) => h.status === 'eliminated');
   return (
-    <section className="block" aria-labelledby="causes-h">
+    <section className="block o-causes" aria-labelledby="causes-h">
       <div className="block-head"><h2 id="causes-h">Possible causes</h2>{s.hypotheses.length > 0 && <span className="count">{out.length} of {s.hypotheses.length} ruled out by evidence</span>}</div>
       {s.hypotheses.length === 0 ? <Skeleton rows={4} /> : (
         <>
@@ -407,7 +407,7 @@ const TL_ICON: Record<TimelineItem['kind'], Meaning> = { commit: 'commit', deplo
 function Timeline({ s }: { s: BoardState }) {
   const guilty = s.report?.outcome.confirmedSha;
   return (
-    <section className="block" aria-labelledby="tl-h">
+    <section className="block o-timeline" aria-labelledby="tl-h">
       <div className="block-head"><h2 id="tl-h">Timeline</h2><span className="count">{s.timeline.length ? `${s.timeline.length} events` : ''}</span></div>
       {s.timeline.length === 0 ? <Skeleton rows={5} /> : (
         <ol className="tl">
