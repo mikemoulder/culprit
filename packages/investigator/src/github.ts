@@ -105,6 +105,11 @@ export function prTitle(r: Report): string {
   return `Fix regression from ${r.outcome.confirmedSha!.slice(0, 7)}: ${r.suspectSubject}`.slice(0, 120);
 }
 
+/** The model's summary is phrasing, not proof: say who wrote it wherever it is shown. */
+export function summaryLabel(r: Report): string {
+  return r.rootCauseDeterministic ? 'Summary (written from the recorded facts; the model was unavailable)' : "Model's summary (written by the model from the recorded facts)";
+}
+
 export function prBody(r: Report): string {
   const o = r.outcome;
   const short = (s?: string) => s?.slice(0, 7) ?? '';
@@ -115,10 +120,12 @@ export function prBody(r: Report): string {
   const lines = [
     `## Root cause`,
     '',
-    r.rootCause,
+    o.headline,
     '',
     `**Confirmed cause:** ${short(o.confirmedSha)} ${r.suspectSubject}${r.suspectAuthor ? ` (${r.suspectAuthor})` : ''}`,
     `**Cause confidence:** ${o.causeConfidence}. **Fix:** verified on a clean checkout.`,
+    '',
+    `**${summaryLabel(r)}:** ${r.rootCause}`,
     '',
     `## Proof`,
     '',
@@ -197,7 +204,7 @@ export async function openFixPr(repoPath: string, r: Report, workRoot: string, a
     const tree = buildPrTree(dir, r);
     if (tree !== expected) throw new Error(`Refusing to open the PR: its tree ${tree.slice(0, 12)} differs from the verified tree ${expected.slice(0, 12)}.`);
     git(dir, ['-c', 'user.name=Culprit', '-c', 'user.email=culprit-bot@users.noreply.github.com', 'commit', '-q', '-m',
-      `${prTitle(r)}\n\n${r.rootCause}\n\nAdds ${r.reproTest!.path}, which fails on ${r.outcome.confirmedSha!.slice(0, 7)} and passes with this fix.`]);
+      `${prTitle(r)}\n\n${r.outcome.headline}\n\n${summaryLabel(r)}: ${r.rootCause}\n\nAdds ${r.reproTest!.path}, which fails on ${r.outcome.confirmedSha!.slice(0, 7)} and passes with this fix.`]);
     const committed = git(dir, ['rev-parse', 'HEAD^{tree}']);
     if (committed !== expected) throw new Error(`Refusing to push: the commit tree ${committed.slice(0, 12)} differs from the verified tree ${expected.slice(0, 12)}.`);
     // The token is passed per command, never written to git config.

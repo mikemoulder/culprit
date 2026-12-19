@@ -526,7 +526,7 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
       else if (without.length) ev({ kind: 'deploy', summary: `The same error occurs on ${without.map((d) => `${d.shortSha} (${sig.releases[d.shortSha]} times)`).join(', ')}, which ${without.length === 1 ? 'does' : 'do'} not contain ${c.shortSha}`, ref: without[0].sha, supports: false });
       else {
         const on = failing.map((d) => d.shortSha);
-        ev({ kind: 'deploy', summary: `Errors appear only on ${on.length > 1 ? `releases ${on.join(', ')}, all of which contain` : `release ${on[0] ?? ctx.badDeploy.shortSha}, which`} ${firstShip.sha === c.sha ? 'this commit' : `${c.shortSha} (first shipped in ${firstShip.shortSha})`}; ${prev ? `none on ${prev}` : 'no earlier release to compare'}`, ref: firstShip.sha, supports: true });
+        ev({ kind: 'deploy', summary: onlyOnReleases(on.length ? on : [ctx.badDeploy.shortSha], firstShip.sha === c.sha ? undefined : { sha: c.shortSha, firstShipped: firstShip.shortSha }, prev), ref: firstShip.sha, supports: true });
       }
       if (sig.firstSeen < firstShip.ts) ev({ kind: 'log', summary: `The first ${sig.name} is at ${sig.firstSeen.slice(11, 19)}, ${secs(sig.firstSeen, firstShip.ts)}s before ${c.shortSha} first shipped (in ${firstShip.shortSha})`, supports: false });
       // The stack may not touch the changed file directly (e.g. a bad value computed upstream).
@@ -863,15 +863,25 @@ async function summarize(llm: LlmClient, alert: Alert, sig: ErrorSignature, outc
     ...outcome.reasons.map((r) => `Fact: ${r}`),
     outcome.fixReadiness === 'verified' && fix ? `Verified fix: ${fix.summary}` : 'No verified fix.',
     `Ruled out: ${hyps.filter((h) => h.status === 'eliminated').map((h) => h.title).join('; ') || 'nothing'}`,
-    ...(outcome.leading ? [`Favoured explanation (not a code change): ${outcome.leading.title}`] : []),
+    ...(outcome.leading ? [`Favoured explanation, NOT PROVEN (not a code change): ${outcome.leading.title}`] : []),
     ...(outcome.nextChecks ?? []).map((x) => `Next check: ${x}`),
   ].join('\n');
   return llm.chat({
     purpose: 'write root cause summary',
     maxTokens: 2000,
-    system: 'You write incident root-cause statements for on-call engineers: 2-3 plain sentences, specific, no markdown. State only what the facts say. Call a commit the cause only if the facts say CONFIRMED; if it is SUSPECTED, say it is suspected and not proven. Never say a fix is verified unless the facts list a verified fix.',
+    system: 'You write incident root-cause statements for on-call engineers: 2-3 plain sentences, specific, no markdown. State only what the facts say. Never state a cause as fact unless the facts say CONFIRMED: not a commit, not a dependency, not traffic or data. If the outcome is not a confirmed cause, say that the cause is not proven, then say what the evidence shows and what it favours, in those words. Call a commit the cause only if the facts say CONFIRMED; if it is SUSPECTED, say it is suspected and not proven. Never say a fix is verified unless the facts list a verified fix.',
     user: `${facts}\n${suspect ? `\nDiff of the ${outcome.confirmedSha ? 'confirmed' : 'suspected'} commit:\n${suspect.diff.slice(0, 4000)}` : ''}\n\nWrite the root cause statement.`,
   });
+}
+
+/** "Errors appear only on ..." for a commit whose releases are the only ones failing. `commit` is
+ *  omitted when the release is the commit itself. */
+export function onlyOnReleases(releases: string[], commit: { sha: string; firstShipped: string } | undefined, prev?: string): string {
+  const what = commit ? `${commit.sha} (first shipped in ${commit.firstShipped})` : 'this commit';
+  const where = releases.length > 1
+    ? `releases ${releases.join(', ')}, all of which contain ${what}`
+    : `release ${releases[0]}, which ${commit ? `contains ${what}` : 'is this commit'}`;
+  return `Errors appear only on ${where}; ${prev ? `none on ${prev}` : 'no earlier release to compare'}`;
 }
 
 /** The summary without the model, from the recorded outcome. Used when the model call fails. */

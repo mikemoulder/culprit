@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { summaryLabel } from './github.js';
 import { investigate } from './investigate.js';
 import { OUTCOME_LABEL } from './proof.js';
 import { readAlerts } from './sources.js';
@@ -60,7 +61,8 @@ const report = await investigate(alert, print, { keepSandboxes: keep, archiveDir
 const o = report.outcome;
 const tone = o.status === 'verified_fix' || o.status === 'cause_confirmed' ? c.green : o.status === 'correlated' ? c.yellow : c.red;
 console.log(`\n${c.bold}${tone}${OUTCOME_LABEL[o.status].toUpperCase()}${c.reset} (cause confidence ${o.causeConfidence}, ${(report.durationMs / 1000).toFixed(1)}s)`);
-console.log(report.rootCause + (report.rootCauseDeterministic ? ` ${c.dim}(written from the recorded facts; the model was unavailable)${c.reset}` : ''));
+console.log(o.headline);
+console.log(`${c.dim}${summaryLabel(report)}:${c.reset} ${report.rootCause}`);
 if (o.confirmedSha) console.log(`\n${c.bold}Confirmed cause:${c.reset} ${o.confirmedSha.slice(0, 7)} ${report.suspectSubject}`);
 else if (o.suspectedSha) console.log(`\n${c.bold}Suspected, not proven:${c.reset} ${o.suspectedSha.slice(0, 7)} ${report.suspectSubject}`);
 for (const r of o.reasons) console.log(`${c.dim}  - ${r}${c.reset}`);
