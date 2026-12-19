@@ -124,6 +124,8 @@ export interface TestRun {
   spawnError?: string;
   /** How the process was contained: bwrap (no network, no home) or env (minimal environment only). */
   isolation?: 'bwrap' | 'env';
+  /** The command run in the checkout (argv; the Node binary shown as "node"). */
+  command?: string[];
 }
 
 export interface LlmCall {

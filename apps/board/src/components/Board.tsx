@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { CodeBlock, DiffBlock } from './Code';
 import { portrait, initials } from '../people';
 import { STEPS, useNow, type BoardState } from '../useInvestigation';
+import { activityByStep } from '../../../../packages/investigator/src/activity';
 import { OUTCOME_LABEL, type Hypothesis, type RunRole, type Summary, type TestRun, type TimelineItem } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
@@ -99,11 +100,9 @@ function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
       </section>
     );
   }
+  // The evidence bundle: postmortem, manifest, proof run outputs, repro test, patch and verify.sh.
   const download = () => {
-    const blob = new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' });
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `culprit-${r.alertId}.json` });
-    a.click();
-    URL.revokeObjectURL(a.href);
+    Object.assign(document.createElement('a'), { href: `/api/investigations/${encodeURIComponent(r.alertId)}/bundle`, download: `culprit-${r.alertId}.tar.gz` }).click();
   };
   const copyPatch = async () => {
     if (!r.fix) return;
@@ -158,7 +157,7 @@ function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
         </div>
         <div className="verdict-side">
           <div className="verdict-actions">
-            <button className="btn lg" onClick={download} aria-label="Download report"><Download {...ICON} /></button>
+            <button className="btn lg" onClick={download} aria-label="Download evidence bundle" title="Download evidence bundle: postmortem, manifest, proof runs, patch and verify.sh"><Download {...ICON} /></button>
             <button className="btn lg" onClick={copyPatch} disabled={!verified}>
               {copied ? <><Check {...ICON} /> Copied</> : <><Copy {...ICON} /> Copy patch</>}
             </button>
@@ -339,12 +338,40 @@ function Proof({ s }: { s: BoardState }) {
 }
 
 // ── model routing strip ────────────────────────────────────────────────────
+function ActivityPanel({ s, onClose }: { s: BoardState; onClose: () => void }) {
+  const rows = activityByStep(s.calls, s.runs, s.stepTimes);
+  const sec = (ms?: number) => (ms == null ? '–' : `${(ms / 1000).toFixed(1)}s`);
+  return (
+    <section className="activity" aria-label="Model activity per step">
+      <div className="activity-head">
+        <h3>Model activity per step</h3>
+        <button className="btn" onClick={onClose} aria-label="Close model activity"><X {...ICON} /></button>
+      </div>
+      <table>
+        <thead><tr><th>Step</th><th>Served model</th><th>Calls</th><th>Retries</th><th>Hedges</th><th>Model time</th><th>Tokens in / out</th><th>Test runs</th><th>Test time</th><th>Step wall time</th></tr></thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.step} className={r.step === 'total' ? 'total' : undefined}>
+              <td>{r.step}</td><td className="mono">{r.models.join(', ') || '–'}</td><td>{r.calls}</td><td>{r.retries}</td><td>{r.hedges}</td>
+              <td className="mono">{sec(r.modelMs)}</td><td className="mono">{r.tokensIn.toLocaleString()} / {r.tokensOut.toLocaleString()}</td>
+              <td>{r.testRuns}</td><td className="mono">{sec(r.testMs)}</td><td className="mono">{r.step === 'total' ? sec(s.report?.durationMs) : sec(r.wallMs)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="activity-note">Model and test time are sums of individual calls and runs. Hedged lanes and parallel test runs overlap, so they can exceed a step's wall time. Retries are re-asks after a cut-off reply; hedges are second lanes started when the first was slow.</p>
+    </section>
+  );
+}
+
 function Strip({ s }: { s: BoardState }) {
+  const [open, setOpen] = useState(false);
   const byModel = s.calls.reduce<Record<string, number>>((m, c) => ((m[c.servedModel] = (m[c.servedModel] ?? 0) + 1), m), {});
   const tokens = s.calls.reduce((n, c) => n + (c.completionTokens ?? 0), 0);
   return (
     <footer className="strip" aria-label="Model routing">
-      <div className="strip-title"><Network {...ICON} /> Nexus Auto routing</div>
+      {open && <ActivityPanel s={s} onClose={() => setOpen(false)} />}
+      <button className="strip-title" onClick={() => setOpen(!open)} aria-expanded={open} title="Show model activity per step"><Network {...ICON} /> Nexus Auto routing</button>
       <div className="calls">
         {s.calls.length === 0 && <span>Each step is routed to the model that fits it. Served models appear here.</span>}
         {[...s.calls].reverse().map((c, i) => (

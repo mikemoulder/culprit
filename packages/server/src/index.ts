@@ -15,7 +15,8 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped, requestGuard } from './intake.js';
 import { sentryToAlert, verifySentrySignature } from './sentry.js';
-import { archiveRevision, correctLegacyEvidence, restateEvents, restateHypotheses, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
+import { notificationText, notifyPayload, sendNotification } from './notify.js';
+import { buildBundle, tarGz, archiveRevision, correctLegacyEvidence, restateEvents, restateHypotheses, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
@@ -113,6 +114,11 @@ function startInvestigation(alert: Alert): Investigation {
     .catch((err: Error) => { inv.error = err.message; inv.status = 'failed'; console.error(`[${inv.id}]`, err); })
     .finally(() => {
       persist(inv);
+      const hook = process.env.CULPRIT_NOTIFY_URL;
+      if (hook && inv.report) {
+        const link = `${process.env.CULPRIT_PUBLIC_URL ?? `http://127.0.0.1:${PORT}`}/#/i/${inv.id}`;
+        void sendNotification(hook, notifyPayload(hook, notificationText(inv.alert, inv.report, link))).then((why) => console.log(`[${inv.id}] notification ${why ? `failed: ${why}` : 'sent'}`));
+      }
       for (const res of watchers.get(inv.id) ?? []) sse(res, 'end', { status: inv.status, error: inv.error });
       for (const res of lobby) sse(res, 'investigation', summary(inv));
     });
@@ -186,6 +192,15 @@ const server = createServer(async (req, res) => {
       lobby.add(res);
       req.on('close', () => lobby.delete(res));
       return;
+    }
+    const bm = path.match(/^\/api\/investigations\/([\w-]+)\/bundle$/);
+    if (req.method === 'GET' && bm) {
+      const inv = investigations.get(bm[1]);
+      if (!inv?.report) return json(res, 404, { error: 'no finished case with that id' });
+      const root = `culprit-${inv.id}`;
+      const body = tarGz(buildBundle({ id: inv.id, alert: inv.alert, report: inv.report, events: inv.events }), root);
+      res.writeHead(200, { 'content-type': 'application/gzip', 'content-disposition': `attachment; filename="${root}.tar.gz"`, 'content-length': body.length });
+      return res.end(body);
     }
     const m = path.match(/^\/api\/investigations\/([\w-]+)(\/stream)?$/);
     if (req.method === 'GET' && m) {

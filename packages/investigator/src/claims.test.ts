@@ -9,7 +9,7 @@ import type { Hypothesis, TimelineItem } from './types.js';
 const cases = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures/a1-cases.json'), 'utf8')) as Record<string, { hypotheses: Hypothesis[]; timeline: TimelineItem[] }>;
 const restated = (id: string) => restateHypotheses(cases[id].hypotheses, cases[id].timeline);
 const deterministic = new Set<string>(Object.values(CLAIM).flatMap((v) => (typeof v === 'string' ? [v] : [])));
-const isClaim = (h: Hypothesis) => h.kind === 'code_change' ? /^[0-9a-f]{7} ".*" caused this error$/.test(h.title) : deterministic.has(h.title);
+const isClaim = (h: Hypothesis) => h.kind === 'code_change' ? /^[0-9a-f]{7} “.*” caused this error$/.test(h.title) : deterministic.has(h.title);
 
 for (const id of Object.keys(cases)) {
   test(`${id}: every card title states what its check tested; the model's wording is kept as an unjudged proposal`, () => {

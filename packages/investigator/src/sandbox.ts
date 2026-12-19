@@ -71,7 +71,7 @@ export class Sandbox {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        done({ label: o.label, sha: o.sha, role: o.role, patched: o.patched, passed: false, durationMs: Math.round(performance.now() - started), output, isolation: this.isolation, ...extra });
+        done({ label: o.label, sha: o.sha, role: o.role, patched: o.patched, passed: false, durationMs: Math.round(performance.now() - started), output, isolation: this.isolation, command: cmd.map((x) => (x === process.execPath ? 'node' : x)), ...extra });
       };
       let child: ReturnType<typeof spawn>;
       try {

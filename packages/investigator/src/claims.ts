@@ -8,7 +8,7 @@ export const CLAIM = {
   traffic_or_data: 'Request volume rose enough to explain the errors',
   input_data: 'Failing requests share an input value that succeeding ones lack',
   infrastructure: 'A failing dependency explains the errors',
-  code: (sha: string, subject: string) => `${sha.slice(0, 7)} "${subject}" caused this error`,
+  code: (sha: string, subject: string) => `${sha.slice(0, 7)} “${subject}” caused this error`,
 } as const;
 
 /** Kinds that describe which requests trigger a failure, not why it fails: never a rival cause. */
