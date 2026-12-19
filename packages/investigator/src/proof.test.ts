@@ -106,6 +106,13 @@ test('gate: suspect and deploy failing differently is inconclusive', () => {
   assert.match(o.reasons[0], /fail differently/);
 });
 
+test('gate: suspect and deploy fail the same way, but for a reason unrelated to production -> inconclusive', () => {
+  const unrelated = tapFail('quote without a code does not crash', 'ReferenceError', 'ERR_TEST_FAILURE', 'quotee is not defined');
+  const o = decideOutcome(base({ runs: base().runs.map((r) => (!r.passed ? { ...r, output: unrelated } : r)) }));
+  assert.equal(o.status, 'inconclusive');
+  assert.match(o.reasons[0], /not in a way linked to the production error/);
+});
+
 test('gate: a non-zero exit with no failing case is not proof', () => {
   const o = decideOutcome(base({ runs: base().runs.map((r) => (!r.passed ? { ...r, output: '# tests 1\n# pass 1\n# fail 0' } : r)) }));
   assert.equal(o.status, 'inconclusive');
