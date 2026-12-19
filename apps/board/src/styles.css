@@ -1,31 +1,44 @@
-/* THESIS: A forensic instrument in black and white. Value, not color, carries meaning;
-   the brightest thing on screen is always the proof. (DESIGN.md) */
+/* THESIS: A forensic instrument on a near-black ground. Neutral by default; four quiet colors
+   carry meaning (failed, passed, running, needs a human), always beside an icon and a word.
+   The proof rail is the signature. (DESIGN.md; contrast measured there) */
 @import '@fontsource-variable/geist';
 @import '@fontsource-variable/geist-mono';
 
 :root {
-  /* value scale: the only colors in the product */
+  /* neutrals */
   --ground: #0a0a0b;
   --surface: #111113;
   --raised: #17171a;
   --line: rgba(255, 255, 255, 0.075);
   --line-strong: rgba(255, 255, 255, 0.16);
+  --control: #6b6b71;   /* button and input borders: 3.38:1 or more on every surface */
   --ink: #ededed;
-  --ink-2: #a1a1a6;
-  --ink-3: #8b8b91;  /* 5.8:1 on the ground: the floor for readable secondary text */
-  --ink-4: #45454a;
+  --ink-2: #b4b4ba;     /* secondary text a person must read: 8.67:1 or more */
+  --ink-3: #8b8b91;     /* metadata only: 5.28:1 or more */
+  --ink-4: #45454a;     /* decoration only (line numbers, rails), never text that must be read */
   --bright: #f7f7f7;
   --on-bright: #0a0a0b;
+
+  /* meaning: each one always with its icon and word (DESIGN.md section 3) */
+  --fail: #dc8b80;   --fail-tint: #231919;  --fail-line: #885751;
+  --pass: #7dbd98;   --pass-tint: #181f1c;  --pass-line: #4f7560;
+  --run: #8fb0d8;    --run-tint: #1a1e24;   --run-line: #5a6e86;
+  --human: #d4b170;  --human-tint: #221e17; --human-line: #836e48;
+  --diff-del: #2b2121;  /* 13% fail over the code surface */
+  --diff-add: #1f2724;  /* 13% pass over the code surface */
 
   --sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --mono: 'Geist Mono Variable', ui-monospace, 'SFMono-Regular', monospace;
 
-  --fs-label: 11px;
-  --fs-small: 12px;
-  --fs-body: 13px;
-  --fs-ui: 14px;
-  --fs-title: 17px;
+  --fs-label: 12px;   /* metadata only */
+  --fs-small: 13px;   /* secondary text */
+  --fs-body: 14px;
+  --fs-ui: 15px;
+  --fs-title: 18px;
   --fs-display: 28px;
+  --fs-code: 13px;
+
+  --icon-s: 14px; --icon-m: 16px; --icon-l: 20px;
 
   --r-chip: 6px;
   --r-panel: 10px;
@@ -33,7 +46,7 @@
 
   --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
 
-  --enter: 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  --enter: 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 * { box-sizing: border-box; }
@@ -73,7 +86,7 @@ button { font: inherit; color: inherit; }
 .timer { font: 500 20px/1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; min-width: 92px; text-align: right; }
 
 .btn {
-  height: 32px; padding: 0 14px; border-radius: var(--r-pill); border: 1px solid var(--line-strong);
+  height: 32px; padding: 0 14px; border-radius: var(--r-pill); border: 1px solid var(--control);
   background: transparent; display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-small); font-weight: 500;
   cursor: pointer; transition: background 120ms, border-color 120ms, color 120ms; white-space: nowrap;
 }
@@ -190,7 +203,7 @@ button { font: inherit; color: inherit; }
 .section-title h3 { margin: 0; font-size: var(--fs-body); font-weight: 500; color: var(--ink); }
 .section-note { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-small); color: var(--ink-2); }
 
-.code { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s3) 0; margin: 0; overflow: auto; font: 400 11.5px/1.6 var(--mono); max-height: 300px; scrollbar-width: thin; }
+.code { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: var(--s3) 0; margin: 0; overflow: auto; font: 400 var(--fs-code)/1.6 var(--mono); max-height: 300px; scrollbar-width: thin; }
 .code .ln { display: grid; grid-template-columns: 34px 1fr; padding-right: var(--s3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .code .ln > span { padding-left: 2ch; text-indent: -2ch; }
 .code .ln > i { font-style: normal; color: var(--ink-4); text-align: right; padding-right: 12px; user-select: none; }

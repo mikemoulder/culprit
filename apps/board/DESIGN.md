@@ -1,59 +1,124 @@
 # Culprit board: design decisions
 
-> THESIS: A forensic instrument in black and white. Value, not color, carries meaning; the
-> brightest thing on screen is always the proof.
+> THESIS: A forensic instrument on a near-black ground. Neutral by default; four quiet colors
+> carry meaning (failed, passed, running, needs a human), always beside an icon and a word. The
+> proof rail is the signature, and the eye goes verdict, proof, fix, then the reasoning.
+
+Revised for Brief 4 (2026-12-19). The earlier rule "strictly black and white" is replaced at the
+owner's request: professional icons, color and animation where they carry meaning. Kept: the
+near-black ground, Geist, the hairlines, the proof rail and the calm forensic tone.
 
 ## 1. Distill
-- **What:** a live board that shows an incident being solved, with proof.
-- **For:** the on-call engineer at 3am, and a judge watching a 3-minute video.
-- **One action:** read the verdict, then open the fix PR.
-- **Mechanism:** evidence → hypotheses eliminated → a test that fails on the guilty commit and passes on its parent → a fix that passes everything.
-- **Must feel:** forensic, calm, exact. **Never:** playful, dashboard-y, neon.
-- **Proof the screen shows:** real test runs (FAIL/PASS with durations), real diffs, the real model that served each step.
+- **What:** a live board that shows an incident being worked, with proof. Kind: **dashboard**
+  (start inside the task; pair every answer with its evidence).
+- **For:** the on-call engineer during an incident, and a judge watching a 3-minute video.
+- **One action:** read the verdict, check the proof, take the fix (copy, bundle or PR).
+- **Must feel:** forensic, calm, exact. **Never:** playful, neon, a landing page, a log console.
 
 ## 2. Signature
-Candidates: commit rail · evidence board with string · courtroom verdict · ECG trace · **proof rail**.
-**Winner: the proof rail.** A horizontal git line, `parent ── guilty ── fix`. Each node gets its test result as it lands: the parent PASS, the guilty commit FAIL (inverted: the brightest block on screen, with the author's portrait), the fix PASS. It is the product's own data, and it reads in one glance with the sound off.
+**The proof rail:** `parent ── suspect ── with fix`. Each node takes its real test result as it
+lands. The guilty node carries the author's portrait and the failed color; the rail is the
+summary, and the run list below it is the detail (what ran, where, how long, the failing
+assertion).
 
-## 3. Direction
-Dark monochrome instrument (luminous-dark dials, **no tint**). Strictly black and white per the user's direction.
-| Dial | Setting |
-|---|---|
-| Ground | `#0A0A0B`, never pure black |
-| Surfaces | one tonal step (`#111113`), hairlines `rgba(255,255,255,0.08)`; no shadows |
-| Type | Geist 400/500 + Geist Mono 400/500 (self-hosted, OFL) |
-| Corners | 10 panels, 6 chips, pill buttons |
-| Meaning by value | FAIL = inverted chip (near-white fill, black text). PASS = hairline chip with check. Eliminated = 40% opacity + strike. Confirmed = full white + filled marker |
-| Icons | Lucide, 1.5 stroke, 14–16px |
-| Motion | rows enter once (180ms opacity/translate), timer ticks, a single live pulse. `prefers-reduced-motion` gets final states |
+## 3. Color (tokens in `src/styles.css`)
+Neutral is the default for everything. Color appears only where it carries one of four meanings,
+and never alone: the icon and the word stay beside it. No purple, neon, gradients or glow.
 
-## 4. Layout at 1440×900 (no page scroll; panels scroll)
+| Token | Value | Meaning | On ground `#0a0a0b` | On surface `#111113` | On raised `#17171a` |
+|---|---|---|---|---|---|
+| `--fail` | `#dc8b80` | test failed, guilty commit | 7.58 | 7.23 | 6.86 |
+| `--pass` | `#7dbd98` | test passed, fix verified | 9.05 | 8.63 | 8.18 |
+| `--run` | `#8fb0d8` | investigation running | 8.83 | 8.42 | 7.98 |
+| `--human` | `#d4b170` | needs a human: inconclusive, correlated, stopped | 9.73 | 9.27 | 8.79 |
+| `--ink` | `#ededed` | primary text | 16.90 | 16.11 | 15.28 |
+| `--ink-2` | `#b4b4ba` | secondary text a person must read | 9.59 | 9.14 | 8.67 |
+| `--ink-3` | `#8b8b91` | metadata only (times, counts) | 5.84 | 5.57 | 5.28 |
+| `--control` | `#6b6b71` | borders of buttons and inputs (needs 3:1) | 3.74 | 3.56 | 3.38 |
+
+Tints: `--*-tint` is the color at 12% over the ground (chips, rows); its own color on the tint
+measures fail 6.57, pass 7.67, run 7.47, human 8.15. Tinted borders `--*-line` (60%) measure
+fail 3.33, pass 3.81, run 3.78, human 4.04 on the ground. Diff rows are 13% over the code
+surface: `--ink` on them is 13.36 (removed) and 13.06 (added); the `-`/`+` signs in color are 6.00
+and 6.99. All text is at least 4.5:1; icons and control borders at least 3:1.
+
+**The refusal is a correct result.** Inconclusive and correlated use `--human` with
+`UserRoundSearch`, the words "Needs a human" nowhere replace the outcome name, and the next
+checks sit right under it. Nothing about it uses the failed color.
+
+Measured with the WCAG 2.x relative-luminance formula (sRGB).
+
+## 4. Icons: Lucide 1.94, one size scale, one stroke
+Sizes 14 (inline), 16 (section heads, nodes), 20 (verdict mark); stroke 1.75 everywhere. One
+icon per meaning:
+
+| Meaning | Icon | Where |
+|---|---|---|
+| Test passed, fix verified | `CircleCheck` | proof rail, run list, lobby, verdict |
+| Test failed | `CircleX` | proof rail, run list, lobby |
+| Guilty commit (proven cause) | `Fingerprint` | verdict mark, causes, timeline |
+| Running | `LoaderCircle` (spins) | topbar, progress, causes being checked, rail node in flight |
+| Needs a human (inconclusive, correlated) | `UserRoundSearch` | topbar, verdict, lobby |
+| Investigation stopped (model or sandbox failure) | `OctagonPause` | topbar, verdict, lobby |
+| Server disconnected | `WifiOff` | banner |
+| Cause supported | `CircleDot` | causes |
+| Cause ruled out | `CircleMinus` | causes |
+| Cause unknown | `CircleHelp` | causes, unknown evidence |
+| Evidence for / against | `Check` / `X` (neutral, no circle) | evidence lines under a cause |
+| Commit | `GitCommitHorizontal` | timeline, rail placeholder |
+| Deploy | `Rocket` | timeline |
+| First error | `TriangleAlert` | timeline |
+| Error spike | `Activity` | timeline |
+| Alert | `Siren` | timeline |
+| Repro test | `FlaskConical` | proof section |
+| Fix | `Wrench` | fix section |
+| Why CI missed it | `FlaskConicalOff` | CI section |
+| Check next | `ListChecks` | refusal next steps |
+| Model routing | `Route` | footer |
+| Model call | `Cpu` | footer per step |
+| Download bundle / copy patch / PR / back / start | `Download` / `Copy` / `GitPullRequestArrow` / `ArrowLeft` / `Play` | actions |
+
+No text glyphs as icons. Icon-only buttons have an `aria-label` and a tooltip.
+
+## 5. Layout
 ```
-┌ header 56: ◆ Culprit / ember-goods / production · incident title ······ ● Investigating  00:14.2 ┐
-├ verdict band 112: step progress → becomes verdict (portrait, commit, confidence, Open fix PR)   ┤
-├ timeline 300 │ hypotheses (flex)                     │ proof 460: rail, runs, repro test, diff ┤
-└ model routing strip 40: Nexus Auto · step → served model · ms · tokens ··········· totals ┘
+1440  ┌ topbar: back · Culprit / service / env · incident title ········ status · timer ┐
+      ├ case column (1fr)                               │ reasoning column (480)         │
+      │ verdict: mark, outcome, commit, author, actions │ possible causes                │
+      │ check next (refusals) · why                     │   proven / supported / unknown │
+      │ proof rail → failing assertion → runs (details) │   ruled out by evidence        │
+      │ fix: standard diff, full width, no wrapping     │ timeline                       │
+      │ why CI missed it · repro test                   │                                │
+      └ routing: step → served model · model time ··························· details ┘
+1024  same two columns, reasoning 380
+ ≤900 one column in reading order: verdict, proof, fix, causes, timeline; page scrolls,
+      code scrolls inside its own box. No horizontal page scroll at 390.
 ```
+While running, the verdict slot shows the step track and what is happening now.
 
-## 5. Copy
-Sentence case, no exclamation marks, no em dashes. Headings are claims where possible ("Eliminated by evidence"). Numbers are tabular mono.
+## 6. Type
+Geist 400/500, Geist Mono for SHAs, times and code. Floor for anything read during an incident:
+14px body, 13px secondary in `--ink-2`; 12px only for metadata in `--ink-3`. Code 13px.
+Sentence case, no uppercase labels, no eyebrows, no em dashes.
 
-## 6. Tokens
-See `src/styles.css` `:root`. No value outside the tokens.
+## 7. Motion
+Only to explain a state change the user is watching, and only on a case that was running when it
+was opened (or a replay). A finished case renders its final state at once.
+- A cause changing status: its mark swaps with a 200 ms scale/opacity, and it settles into its
+  group with a 220 ms rise.
+- A proof-rail node resolving: the node's mark pops in (240 ms) when its run lands.
+- The verdict arriving: 320 ms rise. Events already arrive in the order guilty node, fix, verdict.
+- `transform` and `opacity` only, every animation under 400 ms, no library, no added delays.
+  The only loop is the running spinner. `prefers-reduced-motion` removes all of it.
+The timer shows the real elapsed time and stops at the recorded duration.
 
-## 7. Pre-mortem
-- Wince 1: three equal grey columns read as a template. Fix: the verdict band and the proof rail outrank everything by value.
-- Wince 2: code panels as gray soup. Fix: monochrome syntax by weight and value (keywords bright, strings mid, comments faint).
-- Wince 3: model ticker looks like logs. Fix: it is a single quiet strip with totals, not a console.
-- Screenshot sentence: *"A black board where the only bright block is the commit that broke checkout, with its author's face and the failing test beside it."*
+## 8. States
+Idle lobby · empty history · running · fix verified · cause confirmed without a fix · likely
+cause, not proven · inconclusive with reason and next checks · stopped (model or sandbox failure,
+with the error) · server disconnected · long commit titles (wrap, never truncate in the verdict).
+Keyboard: every control reachable by Tab with a visible focus ring; the runs list and the routing
+details are native `<details>`; Escape closes the routing details.
 
-## 8. Critique log
-(rounds recorded below)
-### Round 1 (1440×900, live run)
-Identity 2 · hierarchy 3 · type 3 · color 3 · layout 2 · surfaces 3 · signature 2 · copy 2 · motion 2 · responsive 1 = 23/30. slop-check: 0 fail, 1 warn (false positive: two imports of the same icon set).
-Fixes: progress detail text mismatched the running step; timeline sorted by string (commit after first error); code lines clipped; lobby history panel too tall.
-
-### Round 2
-Identity 3 · hierarchy 3 · type 3 · color 3 · layout 3 · surfaces 3 · signature 3 · copy 3 · motion 2 · responsive 1 = 27/30.
-Fix: verified diff moves above the repro test once the verdict lands (payoff above the fold).
-Responsive stays at 1 by decision: an on-call desktop tool recorded at 1440×900; the app sets min-width 1200. Not tested below that.
+## 9. Critique log
+Rounds 1–2 (2026-12-18, monochrome direction): 23/30, then 27/30; responsive was left at 1 by
+decision (min-width 1200). Superseded by Brief 4; new rounds below.
