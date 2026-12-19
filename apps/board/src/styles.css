@@ -364,6 +364,7 @@ svg { flex: none; }
   .runs li > .mono { grid-column: 2; }
   .diff .ln { grid-template-columns: 34px 34px 20px max-content; }
   .call { white-space: normal; flex-wrap: wrap; }
+  .why summary, .runs summary { padding: 12px 0; }
   .lobby-body { padding: var(--s6) var(--s5); }
   .lobby h1 { font-size: 34px; }
   .scenarios { grid-template-columns: 1fr; }
