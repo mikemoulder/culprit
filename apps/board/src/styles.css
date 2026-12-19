@@ -329,3 +329,5 @@ a.btn.primary { color: var(--on-bright); }
 .verdict-next { margin-top: 14px; }
 .verdict-next h3 { font-size: var(--fs-label, 11px); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); font-weight: 500; margin: 0 0 6px; }
 .verdict-next ol { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; }
+.hyp-proposals { font-size: var(--fs-small); color: var(--ink-3); margin-top: 3px; line-height: 1.4; text-wrap: pretty; }
+.hyp.eliminated .hyp-proposals { text-decoration: none; }

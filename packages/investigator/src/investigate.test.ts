@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { describe, test as plainTest } from 'node:test';
 import { buildPrTree } from './github.js';
 import { BUG, FIXED, REPRO, ROOT, fix, makeRepo, run } from './testkit.js';
+import { CLAIM } from './claims.js';
 import type { InvestigationEvent } from './types.js';
 
 /**
@@ -218,5 +219,26 @@ test('when every fix reply is unusable (truncated, no blocks, bad edits) the rep
   assert.match(why, /no candidate fix was tested/i);
   assert.match(why, /unusable/);
   assert.doesNotMatch(why, /may not touch/);
+});
+
+test('a live run titles every card by its check, keeps the model wording as proposals, and confirms only the commit', async () => {
+  const c = makeRepo({ inputs: true });
+  const hyps = JSON.stringify({ hypotheses: [
+    { kind: 'code_change', title: 'normalize crashes on null', rationale: 'stack', suspectSha: c.bug.slice(0, 7) },
+    { kind: 'traffic_or_data', title: 'Subset of orders carry null discount codes', rationale: 'mobile' },
+    { kind: 'config_change', title: 'Env override sets the discount mode', rationale: 'guess' },
+    { kind: 'infrastructure', title: 'Payment provider outage', rationale: 'guess' },
+    { kind: 'infrastructure', title: 'Network egress failure', rationale: 'guess' },
+  ] });
+  const { report } = await run(c, { 'propose hypotheses': hyps, 'write fix': fix({ 'src/discounts.js': FIXED }) });
+  const byKind = (k: string) => report.hypotheses.filter((h) => h.kind === k);
+  assert.equal(byKind('infrastructure').length, 1, 'one card per check');
+  assert.deepEqual(byKind('infrastructure')[0].proposals, ['Payment provider outage', 'Network egress failure']);
+  assert.equal(byKind('traffic_or_data')[0].title, CLAIM.traffic_or_data);
+  assert.ok(byKind('traffic_or_data')[0].proposals?.includes('Subset of orders carry null discount codes'));
+  const input = byKind('input_data')[0];
+  assert.equal(input.status, 'supported');
+  for (const h of report.hypotheses) if (h.status === 'confirmed') assert.equal(h.kind, 'code_change');
+  assert.equal(report.hypotheses.find((h) => h.status === 'confirmed')!.suspectSha, c.bug);
 });
 });

@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
 import { Llm, extractCode, hedged } from './llm.js';
+import { CLAIM, CONDITION_KINDS, claimTitle } from './claims.js';
 import { applyEdits, checkFixPaths, fixAllowlist, parseEdits } from './patch.js';
 import { OUTCOME_LABEL, clearedBecause, decideOutcome, failureRelevance, isBrokenTest, messageCore, type ProductionError } from './proof.js';
 import { Sandbox, summarizeRun } from './sandbox.js';
@@ -248,7 +249,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
 }
 
 const KIND_NAME: Record<HypothesisKind, string> = {
-  code_change: 'a code change', config_change: 'a configuration change', dependency_change: 'a dependency change', traffic_or_data: 'traffic or input data', infrastructure: 'a failing dependency or infrastructure',
+  code_change: 'a code change', input_data: 'particular request input', config_change: 'a configuration change', dependency_change: 'a dependency change', traffic_or_data: 'traffic or input data', infrastructure: 'a failing dependency or infrastructure',
 };
 
 /**
@@ -261,7 +262,7 @@ function explainWithoutCause(hypotheses: Hypothesis[], ctx: Context, sig: ErrorS
     const why = h.evidence.find((e) => !e.supports && !e.unknown);
     reasons.push(`${h.suspectSha?.slice(0, 7)} ruled out: ${why?.summary ?? 'the evidence does not support it'}.`);
   }
-  const lead = noCodeSuspect ? hypotheses.filter((x) => x.kind !== 'code_change' && x.status === 'supported').sort((a, b) => score(b) - score(a))[0] : undefined;
+  const lead = noCodeSuspect ? hypotheses.filter((x) => x.kind !== 'code_change' && !CONDITION_KINDS.has(x.kind) && x.status === 'supported').sort((a, b) => score(b) - score(a))[0] : undefined;
   const leadEvidence = lead?.evidence.filter((e) => e.supports && !e.unknown).map((e) => e.summary) ?? [];
   if (lead) reasons.push(`The evidence favours ${KIND_NAME[lead.kind]}: ${leadEvidence.join('; ')}.`);
   else if (noCodeSuspect) reasons.push('No other explanation is supported by the evidence either.');
@@ -302,12 +303,11 @@ function applyOutcome(hypotheses: Hypothesis[], outcome: Outcome, ctx: Context, 
     }
     emit({ type: 'hypothesis', item: h });
   }
-  // A config file inside the confirmed commit makes the config hypothesis true as well.
+  // A config file inside the confirmed commit is a fact about that commit; only the commit is confirmed.
   const guilty = ctx.candidates.find((c) => c.sha === confirmed);
   const cfgHyp = hypotheses.find((h) => h.kind === 'config_change');
   if (guilty && cfgHyp && guilty.files.some((f) => CONFIG_FILE.test(f))) {
-    cfgHyp.status = 'confirmed';
-    cfgHyp.evidence.push({ kind: 'test', summary: `The confirmed commit ${c7} changes configuration (${guilty.files.filter((f) => CONFIG_FILE.test(f)).join(', ')})`, ref: confirmed, supports: true });
+    cfgHyp.evidence.push({ kind: 'diff', summary: `The changed config file is part of the confirmed commit ${c7} (${guilty.files.filter((f) => CONFIG_FILE.test(f)).join(', ')})`, ref: confirmed, supports: true });
     emit({ type: 'hypothesis', item: cfgHyp });
   }
 }
@@ -329,6 +329,8 @@ export interface Context {
   stats: ReturnType<typeof releaseStats>;
   /** Calls to dependencies in the window, from the service's own logs. */
   upstream: LogEvent[];
+  /** Requests on the alert's route in the window. */
+  requests: LogEvent[];
   /** Set when the alert's release has no deploy record. */
   releaseNote?: string;
 }
@@ -358,7 +360,8 @@ export function gather(alert: Alert): Context {
   const stats = releaseStats(logs.filter(onRoute));
   const upstream = window.filter((l) => l.upstream);
   const candidates = commitsBetween(alert.repo, lastGood?.sha, badDeploy.sha);
-  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, releaseNote };
+  const requests = window.filter((l) => onRoute(l) && l.status !== undefined);
+  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, requests, releaseNote };
 }
 
 function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
@@ -385,7 +388,7 @@ const upFailed = (l: LogEvent) => Boolean(l.upstream?.error) || (l.upstream?.sta
 const upDescribe = (l: LogEvent) => (l.upstream?.error ? l.upstream.error : `HTTP ${l.upstream?.status}`);
 const secs = (a: string, b: string) => Math.round(Math.abs(Date.parse(a) - Date.parse(b)) / 1000);
 
-const KINDS: HypothesisKind[] = ['code_change', 'config_change', 'dependency_change', 'traffic_or_data', 'infrastructure'];
+const KINDS: HypothesisKind[] = ['code_change', 'config_change', 'dependency_change', 'traffic_or_data', 'input_data', 'infrastructure'];
 
 async function proposeHypotheses(llm: LlmClient, alert: Alert, ctx: Context, sig: ErrorSignature, hedgeMs: number): Promise<{ items: Hypothesis[]; modelError?: string }> {
   const commits = ctx.candidates.map((c) => `- ${c.shortSha} "${c.subject}" by ${c.author.replace(/ <.*>/, '')}; files: ${c.files.join(', ')}`).join('\n');
@@ -403,31 +406,33 @@ ${sig.sampleStack.split('\n').slice(0, 8).join('\n')}
 
 Errors by release: ${JSON.stringify(sig.releases)}
 Request stats by release: ${JSON.stringify(ctx.stats)}
-Last healthy deploy: ${ctx.lastGood?.shortSha ?? 'unknown'}; failing deploy: ${ctx.badDeploy.shortSha}
+Previous deploy: ${ctx.lastGood?.shortSha ?? 'unknown'}; failing deploy: ${ctx.badDeploy.shortSha}
 Commits between them:
 ${commits || '(none)'}
 
 List 3 to 5 competing hypotheses for the root cause, most likely first. Include at least one that is NOT a code change.
-JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|traffic_or_data|infrastructure","title":"short","rationale":"one sentence citing the evidence","suspectSha":"short sha, only for code_change"}]}`,
+Kinds: code_change (a commit above), config_change (a config file in the repo), dependency_change (a manifest or lockfile), traffic_or_data (request volume), input_data (particular request contents trigger the failure), infrastructure (a dependency or the platform is failing).
+JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|traffic_or_data|input_data|infrastructure","title":"short","rationale":"one sentence citing the evidence","suspectSha":"short sha, only for code_change"}]}`,
   }), hedgeMs).catch((err: Error) => { modelError = err.message.split('\n')[0].slice(0, 160); return null; })) ?? { hypotheses: [] };
   const hyps: Hypothesis[] = [];
   for (const h of reply.hypotheses ?? []) {
     const kind = (KINDS.includes(h.kind as HypothesisKind) ? h.kind : 'infrastructure') as HypothesisKind;
     const commit = h.suspectSha ? ctx.candidates.find((c) => c.sha.startsWith(h.suspectSha!) || c.shortSha === h.suspectSha) : undefined;
     if (kind === 'code_change' && !commit) continue; // a code hypothesis must name a real candidate commit
-    if (kind === 'code_change' && hyps.some((x) => x.suspectSha === commit!.sha)) continue; // one hypothesis per commit
-    if (kind !== 'code_change' && hyps.some((x) => x.kind === kind)) continue; // one per non-code category
-    hyps.push({ id: `h${hyps.length + 1}`, kind, title: h.title, rationale: h.rationale, suspectSha: commit?.sha, status: 'open', evidence: [] });
+    // One card per check: the title says what the check tests; the model's wording is kept, unjudged.
+    const proposal = typeof h.title === 'string' && h.title.trim() ? h.title.trim().slice(0, 200) : undefined;
+    const same = hyps.find((x) => x.kind === kind && (kind !== 'code_change' || x.suspectSha === commit!.sha));
+    if (same) { if (proposal && !same.proposals!.includes(proposal)) same.proposals!.push(proposal); continue; }
+    hyps.push({ id: `h${hyps.length + 1}`, kind, title: claimTitle(kind, commit), proposals: proposal ? [proposal] : [], rationale: h.rationale, suspectSha: commit?.sha, status: 'open', evidence: [] });
   }
   // Never let the model's list hide a candidate: every commit in range gets a hypothesis.
   for (const c of ctx.candidates) {
     if (!hyps.some((h) => h.suspectSha === c.sha)) {
-      hyps.push({ id: `h${hyps.length + 1}`, kind: 'code_change', title: `Regression in ${c.shortSha} "${c.subject}"`, rationale: 'Shipped in the failing deploy.', suspectSha: c.sha, status: 'open', evidence: [] });
+      hyps.push({ id: `h${hyps.length + 1}`, kind: 'code_change', title: claimTitle('code_change', c), proposals: [], rationale: 'Shipped in the failing deploy.', suspectSha: c.sha, status: 'open', evidence: [] });
     }
   }
-  const BASELINE = { config_change: 'Configuration change', traffic_or_data: 'Unusual traffic or input data', infrastructure: 'A dependency or the infrastructure is failing' } as const;
-  for (const k of Object.keys(BASELINE) as (keyof typeof BASELINE)[]) {
-    if (!hyps.some((h) => h.kind === k)) hyps.push({ id: `h${hyps.length + 1}`, kind: k, title: BASELINE[k], rationale: 'Baseline alternative to a code regression.', status: 'open', evidence: [] });
+  for (const k of ['config_change', 'traffic_or_data', 'input_data', 'infrastructure'] as const) {
+    if (!hyps.some((h) => h.kind === k)) hyps.push({ id: `h${hyps.length + 1}`, kind: k, title: claimTitle(k), proposals: [], rationale: 'Baseline alternative to a code regression.', status: 'open', evidence: [] });
   }
   return { items: hyps, modelError };
 }
@@ -435,6 +440,8 @@ JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|
 /** Deterministic checks: each hypothesis is supported, ruled out, or left unknown by evidence, not by the model's opinion. */
 export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature) {
   const ev = (e: Evidence) => h.evidence.push(e);
+  if (h.kind !== 'code_change') h.title = claimTitle(h.kind);
+  else { const c0 = ctx.candidates.find((x) => x.sha === h.suspectSha); if (c0) h.title = claimTitle('code_change', c0); }
   const changed = ctx.candidates.flatMap((c) => c.files);
   const prev = ctx.lastGood?.shortSha;
   const good = prev ? ctx.stats[prev] : undefined;
@@ -466,7 +473,6 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
       ev(cfg.length
         ? { kind: 'diff', summary: `Config files changed in the failing deploy: ${cfg.join(', ')}`, supports: true }
         : { kind: 'diff', summary: `No config or environment files changed between ${prev ?? 'the last deploy'} and ${ctx.badDeploy.shortSha} (runtime settings outside the repo are not visible to Culprit)`, supports: false });
-      if (/config/i.test(sig.message)) ev({ kind: 'log', summary: 'Error message mentions configuration', supports: true });
       break;
     }
     case 'dependency_change': {
@@ -485,6 +491,26 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
       } else {
         ev({ kind: 'stat', summary: `No baseline traffic on ${prev ?? 'an earlier release'} to compare against`, supports: false, unknown: true });
       }
+      break;
+    }
+    case 'input_data': {
+      const reqs = ctx.requests.filter((l) => l.release === ctx.badDeploy.shortSha);
+      const withInput = reqs.filter((l) => l.input && typeof l.input === 'object');
+      const failing = withInput.filter((l) => l.error && l.error.name === sig.name && (l.error.code ?? '') === (sig.code ?? ''));
+      const ok = withInput.filter((l) => (l.status ?? 0) < 400);
+      if (!withInput.length) { ev({ kind: 'log', summary: 'The logs carry no request input, so the failing requests could not be compared with the others', supports: false, unknown: true }); break; }
+      if (failing.length < 3 || ok.length < 3) { ev({ kind: 'log', summary: `Too few requests with input to compare (${failing.length} failing, ${ok.length} succeeding)`, supports: false, unknown: true }); break; }
+      const share = (set: LogEvent[], k: string, v: string) => set.filter((l) => l.input![k] === v).length;
+      let best: { k: string; v: string; f: number; o: number } | undefined;
+      for (const k of new Set(failing.flatMap((l) => Object.keys(l.input!)))) {
+        for (const v of new Set(failing.map((l) => l.input![k]).filter((x): x is string => typeof x === 'string'))) {
+          const f = share(failing, k, v), o = share(ok, k, v);
+          if (f / failing.length >= 0.9 && o / ok.length <= 0.1 && (!best || f / failing.length - o / ok.length > best.f / failing.length - best.o / ok.length)) best = { k, v, f, o };
+        }
+      }
+      ev(best
+        ? { kind: 'log', summary: `${best.f === failing.length ? 'All' : best.f + ' of'} ${failing.length} failing requests had ${best.k} = ${best.v}; ${best.o} of ${ok.length} succeeding requests did. This says which requests trigger the failure, not why they fail`, supports: true }
+        : { kind: 'log', summary: `No input value separates the ${failing.length} failing requests from the ${ok.length} succeeding ones`, supports: false });
       break;
     }
     case 'infrastructure': {

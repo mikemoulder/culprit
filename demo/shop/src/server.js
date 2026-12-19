@@ -5,13 +5,15 @@ import { products } from './catalog.js';
 import { quote } from './pricing.js';
 import { checkout } from './checkout.js';
 import { HttpError, PaymentError } from './errors.js';
-import { log, errorFields } from './logger.js';
+import { log, errorFields, inputShape } from './logger.js';
 
 async function readJson(req) {
   let body = '';
   for await (const chunk of req) body += chunk;
   try {
-    return body ? JSON.parse(body) : {};
+    const parsed = body ? JSON.parse(body) : {};
+    req.inputShape = inputShape(parsed);
+    return parsed;
   } catch {
     throw new HttpError(400, 'bad_json', 'Request body is not valid JSON');
   }
@@ -38,12 +40,12 @@ export const server = createServer(async (req, res) => {
     if (!handler) throw new HttpError(404, 'not_found', `No route ${route}`);
     const [status, payload] = await handler(req);
     send(res, status, payload);
-    log('info', 'request', { requestId, route, status, ms: Math.round(performance.now() - started) });
+    log('info', 'request', { requestId, route, status, ms: Math.round(performance.now() - started), input: req.inputShape });
   } catch (err) {
     const status = err instanceof HttpError ? err.status : err instanceof PaymentError ? 502 : 500;
     send(res, status, { error: err.code ?? 'internal', message: status >= 500 ? 'Something went wrong' : err.message, requestId });
     log(status >= 500 ? 'error' : 'warn', 'request', {
-      requestId, route, status, ms: Math.round(performance.now() - started), ...errorFields(err),
+      requestId, route, status, ms: Math.round(performance.now() - started), input: req.inputShape, ...errorFields(err),
     });
   }
 });

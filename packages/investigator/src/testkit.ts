@@ -40,6 +40,8 @@ export interface RepoOptions {
   noise?: boolean;
   /** No requests at all on the previous release. */
   noBaseline?: boolean;
+  /** Request logs carry the request's input shape (field -> value type), as the demo shop logs it. */
+  inputs?: boolean;
   /** Override the alert's release (e.g. one with no deploy record). */
   release?: string;
 }
@@ -81,8 +83,10 @@ export function makeRepo(o: RepoOptions = {}) {
     }
   } else {
     const stack = "TypeError: Cannot read properties of null (reading 'trim')\n    at normalize (/srv/shop/src/discounts.js:2:15)\n    at quote (/srv/shop/src/checkout.js:5:13)";
-    if (!o.noBaseline) for (let i = 0; i < 10; i++) logs.push({ ts: t(1 + i), level: 'info', event: 'request', release: s7(healthy), route, status: 200 });
-    for (let i = 0; i < 10; i++) logs.push({ ts: t(31 + i), level: errors && i % 2 ? 'error' : 'info', event: 'request', release: s7(deploy), route, status: errors && i % 2 ? 500 : 200, ...(errors && i % 2 ? { error: { name: 'TypeError', message: "Cannot read properties of null (reading 'trim')", stack } } : {}) });
+    // Requests with a null discount code fail on the new release; on the old one every request succeeds.
+    const input = (nullCode: boolean) => (o.inputs ? { input: { items: 'array', region: 'string', discountCode: nullCode ? 'null' : 'string' } } : {});
+    if (!o.noBaseline) for (let i = 0; i < 10; i++) logs.push({ ts: t(1 + i), level: 'info', event: 'request', release: s7(healthy), route, status: 200, ...input(i % 2 === 1) });
+    for (let i = 0; i < 10; i++) logs.push({ ts: t(31 + i), level: errors && i % 2 ? 'error' : 'info', event: 'request', release: s7(deploy), route, status: errors && i % 2 ? 500 : 200, ...input(i % 2 === 1), ...(errors && i % 2 ? { error: { name: 'TypeError', message: "Cannot read properties of null (reading 'trim')", stack } } : {}) });
   }
   if (o.noise) {
     // Twice as many errors as the incident, on a route the alert is not about, on both releases.

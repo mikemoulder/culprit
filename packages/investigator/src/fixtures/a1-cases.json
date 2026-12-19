@@ -1,0 +1,336 @@
+{
+ "alert_mxue7lcu": {
+  "outcome": {
+   "status": "inconclusive"
+  },
+  "hypotheses": [
+   {
+    "id": "h1",
+    "kind": "code_change",
+    "title": "Region parameter in d4ebd55 breaks payment client/fraud scoring",
+    "rationale": "The only changed file is src/checkout.js and error rate jumps from 32/168 on 4ed3ba0 to 80/80 immediately after d4ebd55, which adds region to the payment client call.",
+    "suspectSha": "d4ebd5579f96cc74055740564b0e090418ff8992",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "deploy",
+      "summary": "The same error already occurs on the previous release 4ed3ba0 (32 times), before d4ebd55 shipped",
+      "ref": "4ed3ba05bd63f657d2f2d3911799d007ca2b432e",
+      "supports": false
+     },
+     {
+      "kind": "log",
+      "summary": "The first PaymentError is at 12:27:46, 4s before d4ebd55 was deployed",
+      "supports": false
+     },
+     {
+      "kind": "diff",
+      "summary": "Changed src/checkout.js, which is in the failing stack trace",
+      "ref": "d4ebd5579f96cc74055740564b0e090418ff8992",
+      "supports": true
+     }
+    ]
+   },
+   {
+    "id": "h2",
+    "kind": "dependency_change",
+    "title": "Payment provider outage or degraded fraud-scoring endpoint",
+    "rationale": "The dominant error is a provider 503 gateway_unavailable and errors already appear on the prior release 4ed3ba0 before d4ebd55 deployed, indicating an upstream dependency failure.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "diff",
+      "summary": "No dependency manifest or lockfile changed",
+      "supports": false
+     }
+    ]
+   },
+   {
+    "id": "h3",
+    "kind": "config_change",
+    "title": "Payment routing or fraud-scoring configuration changed",
+    "rationale": "A config change enabling region-based fraud scoring or routing could make the new region parameter hit an unavailable provider path, producing 503s across all requests after deploy.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "diff",
+      "summary": "No config or environment files changed between 4ed3ba0 and d4ebd55 (runtime settings outside the repo are not visible to Culprit)",
+      "supports": false
+     }
+    ]
+   },
+   {
+    "id": "h4",
+    "kind": "infrastructure",
+    "title": "Network/egress or regional gateway failure to payment provider",
+    "rationale": "Abrupt 503s from the payment provider across releases are consistent with DNS, egress, load-balancer, or regional gateway failure rather than application logic.",
+    "status": "supported",
+    "evidence": [
+     {
+      "kind": "log",
+      "summary": "112 of 248 calls to payments failed (HTTP 503) in the window",
+      "supports": true
+     },
+     {
+      "kind": "log",
+      "summary": "Calls to payments began failing at 12:27:46, 4s before d4ebd55 was deployed",
+      "supports": true
+     }
+    ]
+   },
+   {
+    "id": "h5",
+    "kind": "traffic_or_data",
+    "title": "Region-specific traffic or order data triggers provider rejection",
+    "rationale": "The new region value may correlate with a subset of traffic/orders that the provider rejects or rate-limits, explaining earlier partial failures and then 100% failures if all post-deploy traffic hit that region.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "stat",
+      "summary": "Request rate 8.7/s on d4ebd55 vs 7.9/s on 4ed3ba0 (similar); request shapes are not compared",
+      "supports": false
+     }
+    ]
+   }
+  ],
+  "timeline": [
+   {
+    "ts": "2026-12-19T12:27:28.625Z",
+    "kind": "deploy",
+    "title": "Deploy 4ed3ba0 (previous release, 32 of these errors)",
+    "ref": "4ed3ba05bd63f657d2f2d3911799d007ca2b432e"
+   },
+   {
+    "ts": "2026-12-19T12:27:50Z",
+    "kind": "commit",
+    "title": "d4ebd55 checkout: pass the region to the payment client for fraud scoring",
+    "ref": "d4ebd5579f96cc74055740564b0e090418ff8992",
+    "author": "Marco Rossi"
+   },
+   {
+    "ts": "2026-12-19T12:27:51.142Z",
+    "kind": "deploy",
+    "title": "Deploy d4ebd55",
+    "ref": "d4ebd5579f96cc74055740564b0e090418ff8992"
+   }
+  ]
+ },
+ "alert_mxudh0cy": {
+  "outcome": {
+   "status": "verified_fix",
+   "confirmedSha": "a36245bf48b63aa5aa3434b51c32e9646e2a6d3b"
+  },
+  "hypotheses": [
+   {
+    "id": "h1",
+    "kind": "code_change",
+    "title": "a36245b calls .trim() on a null discount code",
+    "rationale": "The single commit between healthy ee0aa6e and failing a36245b touches exactly src/discounts.js, where the new normalize() crashes on null input; orders without a discount code (likely mobile clients sending null instead of empty string) now 500.",
+    "suspectSha": "a36245bf48b63aa5aa3434b51c32e9646e2a6d3b",
+    "status": "confirmed",
+    "evidence": [
+     {
+      "kind": "deploy",
+      "summary": "Errors appear only on release a36245b (this commit); none on ee0aa6e",
+      "ref": "a36245bf48b63aa5aa3434b51c32e9646e2a6d3b",
+      "supports": true
+     },
+     {
+      "kind": "diff",
+      "summary": "Changed src/discounts.js, which is in the failing stack trace",
+      "ref": "a36245bf48b63aa5aa3434b51c32e9646e2a6d3b",
+      "supports": true
+     },
+     {
+      "kind": "test",
+      "summary": "Repro test passes on the parent ee0aa6e and fails on a36245b: \"checkout treats a null discountCode as no discount instead of crashing\" fails with TypeError, the production error",
+      "ref": "test/culprit-repro.test.js",
+      "supports": true
+     }
+    ]
+   },
+   {
+    "id": "h2",
+    "kind": "traffic_or_data",
+    "title": "Subset of orders carry null discount codes",
+    "rationale": "Error rate is 0.125 (10/80), matching a subset of requests whose discountCode field is null — a data/client-shape issue that only became fatal when the new code assumed a string.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "stat",
+      "summary": "Request rate 8.7/s on a36245b vs 8.0/s on ee0aa6e (similar); request shapes are not compared",
+      "supports": false
+     }
+    ]
+   },
+   {
+    "id": "h3",
+    "kind": "config_change",
+    "title": "Env/config change deployed alongside a36245b altered discount input parsing",
+    "rationale": "A config or schema change shipped with the deploy could cause the request layer to yield null discount codes, though the commit list points primarily at the code change.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "diff",
+      "summary": "No config or environment files changed between ee0aa6e and a36245b (runtime settings outside the repo are not visible to Culprit)",
+      "supports": false
+     }
+    ]
+   },
+   {
+    "id": "h4",
+    "kind": "infrastructure",
+    "title": "A dependency or the infrastructure is failing",
+    "rationale": "Baseline alternative to a code regression.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "log",
+      "summary": "All 206 calls to payments in the window succeeded",
+      "supports": false
+     }
+    ]
+   }
+  ],
+  "timeline": [
+   {
+    "ts": "2026-12-19T12:06:52.442Z",
+    "kind": "deploy",
+    "title": "Deploy ee0aa6e (previous release, healthy)",
+    "ref": "ee0aa6eb579b3531515a21250dbe02b2f6921f66"
+   },
+   {
+    "ts": "2026-12-19T12:07:10Z",
+    "kind": "commit",
+    "title": "a36245b discounts: normalize codes from mobile clients",
+    "ref": "a36245bf48b63aa5aa3434b51c32e9646e2a6d3b",
+    "author": "Lena Fischer"
+   },
+   {
+    "ts": "2026-12-19T12:07:10.876Z",
+    "kind": "deploy",
+    "title": "Deploy a36245b",
+    "ref": "a36245bf48b63aa5aa3434b51c32e9646e2a6d3b"
+   }
+  ]
+ },
+ "alert_mxudfy25": {
+  "outcome": {
+   "status": "verified_fix",
+   "confirmedSha": "8a81a43a26795e6450b8de717439b9497fd23758"
+  },
+  "hypotheses": [
+   {
+    "id": "h1",
+    "kind": "config_change",
+    "title": "Deployment env override sets store currency to usd",
+    "rationale": "The only commit enables overriding store currency via env for EU launch, and every request on 8a81a43 fails with unsupported_currency usd while b76cf01 was healthy, pointing to a bad runtime env value rather than code logic.",
+    "status": "confirmed",
+    "evidence": [
+     {
+      "kind": "diff",
+      "summary": "Config files changed in the failing deploy: src/config.js",
+      "supports": true
+     },
+     {
+      "kind": "test",
+      "summary": "The confirmed commit 8a81a43 changes configuration (src/config.js)",
+      "ref": "8a81a43a26795e6450b8de717439b9497fd23758",
+      "supports": true
+     }
+    ]
+   },
+   {
+    "id": "h2",
+    "kind": "code_change",
+    "title": "config.js env override parsing/defaults to usd",
+    "rationale": "Commit 8a81a43 changed src/config.js to allow env overrides; a wrong variable name, empty-value handling, or fallback could make the app pass usd to the gateway even when the deployment intended another currency.",
+    "suspectSha": "8a81a43a26795e6450b8de717439b9497fd23758",
+    "status": "confirmed",
+    "evidence": [
+     {
+      "kind": "deploy",
+      "summary": "Errors appear only on release 8a81a43 (this commit); none on b76cf01",
+      "ref": "8a81a43a26795e6450b8de717439b9497fd23758",
+      "supports": true
+     },
+     {
+      "kind": "diff",
+      "summary": "Changed src/config.js, which feeds data into the failing code path (src/payments.js → src/checkout.js)",
+      "ref": "8a81a43a26795e6450b8de717439b9497fd23758",
+      "supports": true
+     },
+     {
+      "kind": "test",
+      "summary": "Repro test passes on the parent b76cf01 and fails on 8a81a43: \"default checkout charges in USD and succeeds\" fails with PaymentError (unsupported_currency), the production error",
+      "ref": "test/culprit-repro.test.js",
+      "supports": true
+     }
+    ]
+   },
+   {
+    "id": "h3",
+    "kind": "dependency_change",
+    "title": "Payment gateway changed or disabled USD support",
+    "rationale": "The error is emitted by the gateway as unsupported_currency usd, so an external gateway configuration/API change around 12:06Z could reject USD regardless of the app deploy, though the timing strongly correlates with 8a81a43.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "diff",
+      "summary": "No dependency manifest or lockfile changed",
+      "supports": false
+     }
+    ]
+   },
+   {
+    "id": "h4",
+    "kind": "traffic_or_data",
+    "title": "EU launch traffic now sends USD orders",
+    "rationale": "The deploy was for EU launch and the new release saw 80/80 failures; if new traffic or client data defaults orders to usd while the gateway only supports another currency, the deploy correlation could be coincidental with a traffic mix change.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "stat",
+      "summary": "Request rate 8.8/s on 8a81a43 vs 8.0/s on b76cf01 (similar); request shapes are not compared",
+      "supports": false
+     }
+    ]
+   },
+   {
+    "id": "h5",
+    "kind": "infrastructure",
+    "title": "New deployment missing or misconfigured currency environment",
+    "rationale": "The new release may be running with an unset/empty or incorrectly injected STORE_CURRENCY env var, causing the app to fall back to usd; this is a deployment/runtime configuration issue rather than a code defect.",
+    "status": "eliminated",
+    "evidence": [
+     {
+      "kind": "log",
+      "summary": "All 136 calls to payments in the window succeeded",
+      "supports": false
+     }
+    ]
+   }
+  ],
+  "timeline": [
+   {
+    "ts": "2026-12-19T12:06:02.934Z",
+    "kind": "deploy",
+    "title": "Deploy b76cf01 (previous release, healthy)",
+    "ref": "b76cf01be1359221768a09ed1f45fe1a2d56312a"
+   },
+   {
+    "ts": "2026-12-19T12:06:21Z",
+    "kind": "commit",
+    "title": "8a81a43 config: allow overriding store currency via env for EU launch",
+    "ref": "8a81a43a26795e6450b8de717439b9497fd23758",
+    "author": "Marco Rossi"
+   },
+   {
+    "ts": "2026-12-19T12:06:21.360Z",
+    "kind": "deploy",
+    "title": "Deploy 8a81a43",
+    "ref": "8a81a43a26795e6450b8de717439b9497fd23758"
+   }
+  ]
+ }
+}

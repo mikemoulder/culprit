@@ -208,7 +208,7 @@ function Timeline({ s }: { s: BoardState }) {
 
 // ── hypotheses ─────────────────────────────────────────────────────────────
 const KIND_LABEL: Record<Hypothesis['kind'], string> = {
-  code_change: 'Code change', config_change: 'Config change', dependency_change: 'Dependency change', traffic_or_data: 'Traffic or data', infrastructure: 'Infrastructure',
+  code_change: 'Code change', config_change: 'Config change', dependency_change: 'Dependency change', traffic_or_data: 'Traffic volume', input_data: 'Input data · contributing condition', infrastructure: 'Infrastructure',
 };
 const STATUS_LABEL = { open: 'Checking', supported: 'Supported', eliminated: 'Ruled out', confirmed: 'Proven', unknown: 'Unknown' } as const;
 
@@ -232,6 +232,7 @@ function Hypotheses({ s }: { s: BoardState }) {
               <div>
                 <div className="hyp-kind">{KIND_LABEL[h.kind]}{h.suspectSha ? <span className="mono"> · {short(h.suspectSha)}</span> : null}</div>
                 <div className="hyp-title">{h.title}</div>
+                {h.proposals?.length ? <div className="hyp-proposals" title="The model's wording for ideas filed under this check. The status applies to the line above, not to these.">Proposed as {h.proposals.map((p) => `“${p}”`).join(', ')} · not judged</div> : null}
               </div>
               <div className="hyp-status">{STATUS_LABEL[h.status]}</div>
             </div>

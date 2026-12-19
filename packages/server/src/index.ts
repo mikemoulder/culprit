@@ -15,7 +15,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped } from './intake.js';
 import { sentryToAlert, verifySentrySignature } from './sentry.js';
-import { archiveRevision, correctLegacyEvidence, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
+import { archiveRevision, correctLegacyEvidence, restateEvents, restateHypotheses, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
@@ -52,6 +52,10 @@ for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
       inv.events = normalizeEvents(inv.events, inv.report) as Investigation['events'];
       const r = inv.report;
       r.hypotheses = r.hypotheses.map((h) => correctLegacyEvidence(h, r, inv.events));
+      // Card titles state what was checked; older saves showed the model's wording instead (in memory only).
+      r.hypotheses = restateHypotheses(r.hypotheses, r.timeline);
+      for (const e of inv.events) if (e.type === 'report') e.report.hypotheses = restateHypotheses(e.report.hypotheses, e.report.timeline);
+      inv.events = restateEvents(inv.events);
     }
     // Keep what is still available: a case saved before the archive existed is archived on first load.
     const d = inv.report?.deploySha;

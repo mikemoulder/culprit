@@ -28,6 +28,8 @@ export interface LogEvent {
   error?: { name: string; code?: string; message: string; stack?: string };
   /** A call this service made to a dependency, and how it went. */
   upstream?: { service: string; status?: number; ms?: number; error?: string };
+  /** The request's input shape: field name -> value type (e.g. discountCode: "null"). No values. */
+  input?: Record<string, string>;
 }
 
 export interface Deploy {
@@ -74,7 +76,7 @@ export interface TimelineItem {
   author?: string;
 }
 
-export type HypothesisKind = 'code_change' | 'config_change' | 'dependency_change' | 'traffic_or_data' | 'infrastructure';
+export type HypothesisKind = 'code_change' | 'config_change' | 'dependency_change' | 'traffic_or_data' | 'infrastructure' | 'input_data';
 
 export interface Hypothesis {
   id: string;
@@ -82,6 +84,9 @@ export interface Hypothesis {
   title: string;
   rationale: string;
   suspectSha?: string;
+  /** The model's own wording for ideas filed under this check. Shown, never judged: the status
+   *  applies only to `title`, which states exactly what the check tested. */
+  proposals?: string[];
   /** unknown: no evidence either way, which is not the same as ruled out. */
   status: 'open' | 'supported' | 'eliminated' | 'confirmed' | 'unknown';
   evidence: Evidence[];

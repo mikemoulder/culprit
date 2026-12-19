@@ -13,3 +13,10 @@ export function log(level, event, fields = {}) {
 export function errorFields(err) {
   return { error: { name: err.name, code: err.code, message: err.message, stack: err.stack } };
 }
+
+// The shape of a request body for logs: each top-level field and its value type, never the value.
+// Enough to tell which kind of request fails (e.g. discountCode: "null") without logging customer data.
+export function inputShape(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return undefined;
+  return Object.fromEntries(Object.entries(body).map(([k, v]) => [k, v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v]));
+}
