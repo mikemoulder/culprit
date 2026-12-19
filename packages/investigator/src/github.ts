@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { restoreRevision, revisionWhere } from './archive.js';
@@ -43,22 +43,41 @@ export function historyBlocker(repoPath: string, deploySha: string, remote: Remo
 
 const remoteCache = new Map<string, { at: number; value: RemoteHead | null }>();
 /** origin's default branch and head, from `git ls-remote` (cached for a minute). */
-export function remoteHead(repoPath: string): RemoteHead | null {
+const remoteInFlight = new Map<string, Promise<RemoteHead | null>>();
+
+/** Ask origin for its default branch and head without blocking the event loop. Cached for 60 s. */
+export function refreshRemoteHead(repoPath: string): Promise<RemoteHead | null> {
   const hit = remoteCache.get(repoPath);
-  if (hit && Date.now() - hit.at < 60_000) return hit.value;
-  let value: RemoteHead | null = null;
-  try {
-    const out = execFileSync('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: repoPath, encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
-    const branch = out.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1];
-    const head = out.match(/^([0-9a-f]{40})\s+HEAD$/m)?.[1];
-    if (branch && head) value = { branch, head };
-  } catch { /* unreachable: reported by historyBlocker */ }
-  remoteCache.set(repoPath, { at: Date.now(), value });
-  return value;
+  if (hit && Date.now() - hit.at < 60_000) return Promise.resolve(hit.value);
+  const pending = remoteInFlight.get(repoPath);
+  if (pending) return pending;
+  const job = new Promise<RemoteHead | null>((resolve) => {
+    execFile('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: repoPath, encoding: 'utf8', timeout: 8000 }, (err, out) => {
+      const branch = err ? undefined : out.match(/^ref: refs\/heads\/(\S+)\s+HEAD$/m)?.[1];
+      const head = err ? undefined : out.match(/^([0-9a-f]{40})\s+HEAD$/m)?.[1];
+      const value = branch && head ? { branch, head } : null; // null: unreachable, reported by historyBlocker
+      remoteCache.set(repoPath, { at: Date.now(), value });
+      remoteInFlight.delete(repoPath);
+      resolve(value);
+    });
+  });
+  remoteInFlight.set(repoPath, job);
+  return job;
 }
 
-/** Why a PR cannot be opened for this report, or null when it can. */
-export function prBlocker(repoPath: string, report?: Report, archive?: string): string | null {
+/** The last known answer (refreshed in the background when stale), or undefined if none yet. Never blocks. */
+export function remoteHead(repoPath: string): RemoteHead | null | undefined {
+  const hit = remoteCache.get(repoPath);
+  if (!hit || Date.now() - hit.at >= 60_000) void refreshRemoteHead(repoPath);
+  return hit?.value;
+}
+
+/**
+ * Why a PR cannot be opened for this report, or null when it can. Never touches the network: the
+ * remote's history is compared only when it is already known (pass a fresh `remote` from
+ * refreshRemoteHead before acting); openFixPr checks again after fetching.
+ */
+export function prBlocker(repoPath: string, report?: Report, archive?: string, remote: RemoteHead | null | undefined = remoteHead(repoPath)): string | null {
   if (!report) return 'The investigation has not finished.';
   const o = report.outcome;
   if (!o || o.status !== 'verified_fix') return `Only a verified fix can become a PR. This case is "${o ? OUTCOME_LABEL[o.status] : 'unknown'}"${o?.reasons.at(-1) ? `: ${o.reasons.at(-1)}` : '.'}`;
@@ -69,7 +88,7 @@ export function prBlocker(repoPath: string, report?: Report, archive?: string): 
   if (!githubToken()) return 'No GitHub token: set GITHUB_TOKEN or sign in with `gh auth login`.';
   // A revision kept only in the archive is restored (a local fetch) so its history can be compared.
   if (archive && revisionWhere(repoPath, archive, report.deploySha) === 'archive' && !restoreRevision(repoPath, archive, report.deploySha)) return `Could not restore ${report.deploySha.slice(0, 7)} from the incident archive.`;
-  return historyBlocker(repoPath, report.deploySha, remoteHead(repoPath));
+  return remote === undefined ? null : historyBlocker(repoPath, report.deploySha, remote);
 }
 
 async function api<T>(token: string, method: string, path: string, body?: unknown): Promise<T> {

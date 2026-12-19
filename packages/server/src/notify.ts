@@ -1,29 +1,29 @@
 // Tell the team: when CULPRIT_NOTIFY_URL is set, each finished case is posted to a Slack or Discord
 // incoming webhook. One short message: the outcome, the commit or the favoured explanation, a link.
-import type { Report } from '@culprit/investigator';
-
-const LABEL: Record<string, string> = { verified_fix: 'Fix verified', cause_confirmed: 'Cause confirmed, no verified fix', correlated: 'Correlated, not proven', inconclusive: 'No commit confirmed' };
+import { OUTCOME_LABEL, scrub, type Report } from '@culprit/investigator';
 
 export function notificationText(alert: { title: string; service: string }, r: Report, link: string): string {
   const o = r.outcome;
   const s7 = (s?: string) => s?.slice(0, 7) ?? '';
-  const lines = [`*${LABEL[o.status] ?? o.status}*: ${alert.title} (${alert.service}), ${(r.durationMs / 1000).toFixed(1)}s`];
+  const lines = [`*${OUTCOME_LABEL[o.status] ?? o.status}*: ${alert.title} (${alert.service}), ${(r.durationMs / 1000).toFixed(1)}s`];
   if (o.confirmedSha) {
     lines.push(`Cause: ${s7(o.confirmedSha)} "${r.suspectSubject ?? ''}"${r.suspectAuthor ? ` by ${r.suspectAuthor}` : ''}, proven by a test that fails on it and passes on its parent.`);
     lines.push(o.fixReadiness === 'verified' ? 'A fix passes the repro test and the full suite on a clean checkout.' : `No verified fix: ${o.reasons.at(-1) ?? ''}`);
   } else {
-    lines.push(o.reasons[0] ?? o.headline);
+    lines.push(`No commit confirmed. ${o.reasons[0] ?? o.headline}`);
     if (o.leading) lines.push(`The evidence favours ${o.leading.title.toLowerCase()}: ${o.leading.evidence[0] ?? ''}`);
     if (o.nextChecks?.[0]) lines.push(`Next: ${o.nextChecks[0]}`);
   }
   lines.push(link);
-  return lines.join('\n').slice(0, 1900);
+  return scrub(lines.join('\n')).slice(0, 1900);
 }
 
 export function notifyPayload(url: string, text: string): Record<string, unknown> {
   const host = (() => { try { return new URL(url).hostname; } catch { return ''; } })();
   if (/(^|\.)discord(app)?\.com$/.test(host)) return { content: text.replace(/\*/g, '**'), allowed_mentions: { parse: [] } };
-  return { text };
+  // Slack reads <!channel>, <@user> and <url|label> as control sequences; escape untrusted text
+  // (commit subjects, alert titles) as Slack documents: &, < and > only.
+  return { text: text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') };
 }
 
 /** Post the payload. Returns null on success, or why it failed; never throws. */

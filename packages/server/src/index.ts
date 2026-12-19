@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped, requestGuard } from './intake.js';
 import { sentryToAlert, verifySentrySignature } from './sentry.js';
 import { notificationText, notifyPayload, sendNotification } from './notify.js';
-import { buildBundle, tarGz, archiveRevision, correctLegacyEvidence, restateEvents, restateHypotheses, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
+import { buildBundle, tarGz, archiveRevision, correctLegacyEvidence, restateEvents, restateHypotheses, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, refreshRemoteHead, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
@@ -64,6 +64,9 @@ for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
     investigations.set(inv.id, inv);
   } catch {}
 }
+// Learn each GitHub remote's default branch in the background, so the PR button can say early whether
+// a case still shares history with it; nothing on the request path waits for the network.
+for (const repo of new Set([...investigations.values()].map((i) => i.alert.repo))) if (githubRemote(repo)) void refreshRemoteHead(repo);
 
 const persist = (inv: Investigation) => writeFileSync(join(DATA, `${inv.id}.json`), JSON.stringify(inv));
 const sse = (res: ServerResponse, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -221,7 +224,9 @@ const server = createServer(async (req, res) => {
       const inv = investigations.get(pm[1]);
       if (!inv) return json(res, 404, { error: 'not found' });
       if (inv.pr) return json(res, 200, inv.pr);
-      const blocker = prBlocker(inv.alert.repo, inv.report, ARCHIVE);
+      // Ask the remote now (asynchronously), so the history check is current before anything is pushed.
+      const remote = githubRemote(inv.alert.repo) ? await refreshRemoteHead(inv.alert.repo) : null;
+      const blocker = prBlocker(inv.alert.repo, inv.report, ARCHIVE, remote);
       if (blocker) return json(res, 409, { error: blocker });
       // One PR per investigation, even if the button is clicked twice.
       const job = prInFlight.get(inv.id) ?? openFixPr(inv.alert.repo, inv.report!, join(ROOT, '.culprit/work'), ARCHIVE);

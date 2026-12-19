@@ -19,7 +19,7 @@ test('the text states the outcome, the commit or the favoured explanation, and l
   const v = notificationText({ title: 'Checkout errors', service: 'ember-goods' }, verified, 'http://127.0.0.1:4300/#/i/alert_x');
   assert.match(v, /Fix verified/); assert.match(v, /bbbbbbb/); assert.match(v, /Lena Fischer/); assert.match(v, /#\/i\/alert_x/);
   const r = notificationText({ title: 'Payments failing', service: 'ember-goods' }, refusal, 'http://127.0.0.1:4300/#/i/alert_y');
-  assert.match(r, /No commit confirmed/); assert.match(r, /favours a failing dependency/i); assert.match(r, /Check the status of payments/);
+  assert.match(r, /Inconclusive/); assert.match(r, /No commit confirmed/); assert.match(r, /favours a failing dependency/i); assert.match(r, /Check the status of payments/);
   assert.doesNotMatch(r, /PR|patch/);
 });
 
@@ -38,4 +38,13 @@ test('posts to a local receiver; refuses plain http off loopback; a failing rece
   assert.match((await sendNotification(`${url}/fail`, { text: 'x' })) ?? '', /500/);
   assert.match((await sendNotification('http://example.com/hook', { text: 'x' })) ?? '', /https/);
   srv.close();
+});
+
+test('untrusted text cannot ping a Slack workspace or a Discord server', () => {
+  const hostile = 'fix <!channel> & <@U123> <https://evil.example|click>';
+  const slack = notifyPayload('https://hooks.slack.com/services/T/B/x', hostile) as { text: string };
+  assert.doesNotMatch(slack.text, /[<>]/);
+  assert.match(slack.text, /&lt;!channel&gt; &amp; &lt;@U123&gt;/);
+  const discord = notifyPayload('https://discord.com/api/webhooks/1/abc', '@everyone ' + hostile) as any;
+  assert.deepEqual(discord.allowed_mentions, { parse: [] });
 });

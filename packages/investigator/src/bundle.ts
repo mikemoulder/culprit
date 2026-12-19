@@ -9,6 +9,7 @@ import type { Alert, ErrorSignature, InvestigationEvent, Report, TestRun } from 
 
 export interface CaseRecord { id: string; alert: Alert; report: Report; events: InvestigationEvent[] }
 export interface BundleFile { path: string; content: string }
+interface Omitted { repro?: string; patch?: string }
 
 const SECRET_PATTERNS = [
   /fw_[A-Za-z0-9]{12,}/g, /gh[pousr]_[A-Za-z0-9]{20,}/g, /github_pat_[A-Za-z0-9_]{20,}/g, /xox[abprs]-[A-Za-z0-9-]{10,}/g,
@@ -32,7 +33,8 @@ export function scrub(text: string, repo?: string): string {
 
 const short = (s?: string) => s?.slice(0, 7) ?? '';
 const fence = (code: string, lang = '') => `\`\`\`${lang}\n${code.replace(/\n$/, '')}\n\`\`\``;
-const quote = (a: string) => (/^[\w./:=@-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
+/** Single-quote for bash, always: recorded values (error names, test names, paths) are untrusted. */
+const quote = (a: string | undefined) => `'${(a ?? '').replace(/'/g, `'\\''`)}'`;
 
 function signature(events: InvestigationEvent[]): ErrorSignature | undefined {
   const e = events.find((x) => x.type === 'signatures') as Extract<InvestigationEvent, { type: 'signatures' }> | undefined;
@@ -46,7 +48,12 @@ export function buildBundle(c: CaseRecord, now = new Date()): BundleFile[] {
   const repo = c.alert.repo;
   const proof = (r.proofRuns ?? []).filter((x) => x.role);
   const suiteCmd = c.alert.testCommand ?? ['npm', 'test', '--silent'];
-  const files: BundleFile[] = [];
+  const files: (BundleFile & { exact?: boolean })[] = [];
+  const why = 'left out: it contains text that looks like a local path or a secret, and an altered copy would not match the verified tree';
+  const omitted: Omitted = {
+    repro: r.reproTest && scrub(r.reproTest.code, repo) !== r.reproTest.code ? why : undefined,
+    patch: r.fix && scrub(r.fix.diff, repo) !== r.fix.diff ? why : undefined,
+  };
 
   // Manifest: every recorded fact, full revision IDs.
   const manifest = {
@@ -57,8 +64,8 @@ export function buildBundle(c: CaseRecord, now = new Date()): BundleFile[] {
     revisions: { deploy: r.deploySha, confirmed: o.confirmedSha, suspected: o.suspectedSha ?? r.suspectSha, parent: r.parentSha ?? o.parentSha },
     error: sig ? { name: sig.name, code: sig.code, message: sig.message, count: sig.count, firstSeen: sig.firstSeen, lastSeen: sig.lastSeen, byRelease: sig.releases, stackFiles: sig.stackFiles } : undefined,
     proofRuns: proof.map((x, i) => ({ role: x.role, label: x.label, sha: x.sha, passed: x.passed, exitCode: x.exitCode, durationMs: x.durationMs, isolation: x.isolation, patched: x.patched ?? false, command: x.command ?? (x.role?.endsWith('suite') ? suiteCmd : ['node', '--test', r.reproTest?.path ?? '<repro>']), commandRecorded: Boolean(x.command), tests: countTests(x.output), failures: parseFailures(x.output), output: runFile(i, x) })),
-    reproTest: r.reproTest ? { path: r.reproTest.path, file: `repro/${r.reproTest.path}` } : undefined,
-    fix: r.fix ? { file: 'fix.patch', files: r.fix.files, summary: r.fix.summary, treeHash: o.fixCheck?.treeHash ?? r.fix.treeHash, treeHashMeans: 'git write-tree of the failing deploy with fix.patch applied and the repro test added' } : undefined,
+    reproTest: r.reproTest ? { path: r.reproTest.path, file: omitted.repro ? undefined : `repro/${r.reproTest.path}`, omitted: omitted.repro } : undefined,
+    fix: r.fix ? { file: omitted.patch ? undefined : 'fix.patch', omitted: omitted.patch, files: r.fix.files, summary: r.fix.summary, treeHash: o.fixCheck?.treeHash ?? r.fix.treeHash, treeHashMeans: 'git write-tree of the failing deploy with fix.patch applied and the repro test added' } : undefined,
     suiteCommand: suiteCmd,
     ciGap: r.ciGap,
     hypotheses: r.hypotheses.map((h) => ({ claim: h.title, kind: h.kind, status: h.status, suspectSha: h.suspectSha, evidence: h.evidence.map((e) => ({ supports: e.unknown ? 'unknown' : e.supports, summary: e.summary })), modelProposals: h.proposals })),
@@ -67,13 +74,16 @@ export function buildBundle(c: CaseRecord, now = new Date()): BundleFile[] {
   };
   files.push({ path: 'manifest.json', content: JSON.stringify(manifest, null, 2) + '\n' });
   proof.forEach((x, i) => files.push({ path: runFile(i, x), content: `# ${x.label}\n# role: ${x.role}  sha: ${x.sha}  result: ${x.passed ? 'pass' : 'fail'}  exit: ${x.exitCode ?? '-'}  isolation: ${x.isolation ?? '-'}\n# command: ${(x.command ?? []).map(quote).join(' ') || '(not recorded)'}\n\n${x.output}` }));
-  if (r.reproTest) files.push({ path: `repro/${r.reproTest.path}`, content: r.reproTest.code });
-  if (r.fix) files.push({ path: 'fix.patch', content: r.fix.diff.endsWith('\n') ? r.fix.diff : r.fix.diff + '\n' });
+  // The repro test and the patch must be byte-exact or the tree hash cannot match. If scrubbing would
+  // change them (a path or something secret-shaped in the source), leave them out and say so.
+  const patchText = r.fix ? (r.fix.diff.endsWith('\n') ? r.fix.diff : r.fix.diff + '\n') : undefined;
+  if (r.reproTest && omitted.repro === undefined) files.push({ path: `repro/${r.reproTest.path}`, content: r.reproTest.code, exact: true });
+  if (patchText && omitted.patch === undefined) files.push({ path: 'fix.patch', content: patchText, exact: true });
 
   files.push({ path: 'postmortem.md', content: postmortem(c, sig, proof) });
-  files.push({ path: 'verify.sh', content: o.confirmedSha ? verifyProof(c, sig, suiteCmd) : verifyRefusal(c, sig) });
-  files.push({ path: 'README.md', content: readme(c) });
-  return files.map((f) => ({ path: f.path, content: scrub(f.content, repo) }));
+  files.push({ path: 'verify.sh', content: o.confirmedSha ? verifyProof(c, suiteCmd, omitted) : verifyRefusal(c, sig) });
+  files.push({ path: 'README.md', content: readme(c, omitted) });
+  return files.map((f) => ({ path: f.path, content: f.exact ? f.content : scrub(f.content, repo) }));
 }
 
 function postmortem(c: CaseRecord, sig: ErrorSignature | undefined, proof: TestRun[]): string {
@@ -146,79 +156,108 @@ function postmortem(c: CaseRecord, sig: ErrorSignature | undefined, proof: TestR
   return L.join('\n');
 }
 
-function verifyProof(c: CaseRecord, sig: ErrorSignature | undefined, suite: string[]): string {
+const UNSANDBOXED = [
+  '# WARNING: this runs the repro test in repro/ (written by a model) and the project\'s own suite on',
+  '# your machine, without a sandbox. Read repro/ before running it.',
+];
+
+function verifyProof(c: CaseRecord, suite: string[], omitted: Omitted): string {
   const r = c.report, o = r.outcome, path = r.reproTest!.path;
+  const parent = r.parentSha ?? o.parentSha;
   const sus = (r.proofRuns ?? []).find((x) => x.role === 'suspect');
   const failName = sus ? parseFailures(sus.output)[0]?.name : undefined;
-  const lines = [
+  const L = [
     '#!/usr/bin/env bash',
-    `# Checks Culprit's proof for ${c.id} without Culprit. Run it inside a clone of the repository that`,
-    `# contains ${o.confirmedSha}. It only checks out revisions and runs tests; your branch is restored at the end.`,
+    `# Checks Culprit's proof for ${c.id} without Culprit. Run it from inside a clone of the repository`,
+    `# that contains ${o.confirmedSha}.`,
+    '# It works in a temporary git worktree that is removed on exit: it never checks out, writes or',
+    '# deletes anything in your working tree.',
+    ...UNSANDBOXED,
     'set -u',
     'unset NODE_TEST_CONTEXT  # set when run from inside another node --test; the tests below must report on their own',
     'B="$(cd "$(dirname "$0")" && pwd)"',
     `REPRO=${quote(path)}`,
-    'START="$(git rev-parse --abbrev-ref HEAD)"; [ "$START" = HEAD ] && START="$(git rev-parse HEAD)"',
-    'pass=0; fail=0',
-    'check() { if [ "$1" = "$2" ]; then echo "ok    $3"; pass=$((pass+1)); else echo "FAIL  $3 (expected $2, got $1)"; fail=$((fail+1)); fi; }',
-    'repro_at() {',
-    '  git checkout -q --detach "$1" || { echo error; return; }',
-    '  mkdir -p "$(dirname "$REPRO")"; cp "$B/repro/$REPRO" "$REPRO"',
-    '  out="$(node --test "$REPRO" 2>&1)"; code=$?',
-    '  rm -f "$REPRO"',
-    '  if [ $code -eq 0 ]; then echo pass; elif [ -n "${2:-}" ] && ! printf "%s" "$out" | grep -q "$2"; then echo "fail-other"; else echo fail; fi',
-    '}',
-    `check "$(repro_at ${r.parentSha ?? o.parentSha})" pass "repro test passes on the parent ${short(r.parentSha ?? o.parentSha)}"`,
-    `check "$(repro_at ${o.confirmedSha} ${quote(failName ?? '')})" fail "repro test fails on ${short(o.confirmedSha)}${failName ? ` with ${failName}` : ''}"`,
+    'pass=0; fail=0; skipped=0',
+    "check() { if [ \"$1\" = \"$2\" ]; then printf 'ok    %s\\n' \"$3\"; pass=$((pass+1)); else printf 'FAIL  %s (expected %s, got %s)\\n' \"$3\" \"$2\" \"$1\"; fail=$((fail+1)); fi; }",
   ];
-  if (r.deploySha && r.deploySha !== o.confirmedSha) lines.push(`check "$(repro_at ${r.deploySha} ${quote(failName ?? '')})" fail "repro test fails on the failing deploy ${short(r.deploySha)}"`);
+  if (omitted.repro) {
+    L.push(`printf '%s\\n' ${quote(`SKIP  The repro test was ${omitted.repro}. Nothing in this proof can be checked from this bundle; see manifest.json.`)}`, 'exit 2', '');
+    return L.join('\n');
+  }
+  L.push(
+    'REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "Run this from inside a clone of the repository." >&2; exit 2; }',
+    'W="$(mktemp -d)"; T="$W/wt"',
+    'cleanup() { git -C "$REPO" worktree remove --force "$T" >/dev/null 2>&1; rm -rf "$W"; git -C "$REPO" worktree prune >/dev/null 2>&1; }',
+    'trap cleanup EXIT',
+    `git -C "$REPO" worktree add -q --detach "$T" ${quote(r.deploySha ?? o.confirmedSha)} 2>/dev/null || { printf 'FAIL  %s is not in this clone\\n' ${quote(r.deploySha ?? o.confirmedSha)}; exit 1; }`,
+    '[ -d "$REPO/node_modules" ] && ln -s "$REPO/node_modules" "$T/node_modules"  # dependencies, if the project has any',
+    'repro_at() {',
+    '  git -C "$T" checkout -q --force --detach "$1" 2>/dev/null || { echo missing; return; }',
+    '  mkdir -p "$T/$(dirname "$REPRO")"; cp "$B/repro/$REPRO" "$T/$REPRO"',
+    '  out="$(cd "$T" && node --test "$REPRO" 2>&1)"; code=$?',
+    '  rm -f "$T/$REPRO"; git -C "$T" reset -q --hard',
+    '  if [ $code -eq 0 ]; then echo pass; elif [ -n "${2:-}" ] && ! printf "%s" "$out" | grep -qF -- "$2"; then echo fail-other; else echo fail; fi',
+    '}',
+    `check "$(repro_at ${quote(parent)})" pass ${quote(`repro test passes on the parent ${short(parent)}`)}`,
+    `check "$(repro_at ${quote(o.confirmedSha)} ${quote(failName)})" fail ${quote(`repro test fails on ${short(o.confirmedSha)}${failName ? ` with ${failName}` : ''}`)}`,
+  );
+  if (r.deploySha && r.deploySha !== o.confirmedSha) L.push(`check "$(repro_at ${quote(r.deploySha)} ${quote(failName)})" fail ${quote(`repro test fails on the failing deploy ${short(r.deploySha)}`)}`);
   if (r.fix && o.fixReadiness === 'verified') {
-    lines.push(
-      `git checkout -q --detach ${r.deploySha}`,
-      'git apply --index --whitespace=nowarn "$B/fix.patch" || echo "FAIL  fix.patch does not apply"',
-      'mkdir -p "$(dirname "$REPRO")"; cp "$B/repro/$REPRO" "$REPRO"; git add -- "$REPRO"',
-      `check "$(git write-tree)" ${o.fixCheck?.treeHash} "patched tree matches the verified tree"`,
-      'check "$(node --test "$REPRO" >/dev/null 2>&1 && echo pass || echo fail)" pass "repro test passes with the fix"',
-      `check "$(${suite.map(quote).join(' ')} >/dev/null 2>&1 && echo pass || echo fail)" pass "the full suite passes with the fix"`,
-      'git reset -q --hard',
+    if (omitted.patch) L.push(`printf '%s\\n' ${quote(`SKIP  fix.patch was ${omitted.patch}. The fix cannot be checked from this bundle.`)}`, 'skipped=1');
+    else L.push(
+      `git -C "$T" checkout -q --force --detach ${quote(r.deploySha)}`,
+      'if git -C "$T" apply --index --whitespace=nowarn "$B/fix.patch" 2>/dev/null; then',
+      '  mkdir -p "$T/$(dirname "$REPRO")"; cp "$B/repro/$REPRO" "$T/$REPRO"; git -C "$T" add -- "$REPRO"',
+      `  check "$(git -C "$T" write-tree)" ${quote(o.fixCheck?.treeHash)} 'patched tree matches the verified tree'`,
+      '  check "$( (cd "$T" && node --test "$REPRO") >/dev/null 2>&1 && echo pass || echo fail)" pass \'repro test passes with the fix\'',
+      `  check "$( (cd "$T" && ${suite.map(quote).join(' ')}) >/dev/null 2>&1 && echo pass || echo fail)" pass 'the full suite passes with the fix'`,
+      'else',
+      `  check 'does not apply' applies ${quote(`fix.patch applies to the failing deploy ${short(r.deploySha)}`)}`,
+      'fi',
     );
   }
-  lines.push('git checkout -q "$START"', 'echo "$pass checks passed, $fail failed"', '[ $fail -eq 0 ]', '');
-  return lines.join('\n');
+  L.push(
+    'printf \'%s checks passed, %s failed\\n\' "$pass" "$fail"',
+    '[ $fail -eq 0 ] || exit 1',
+    '[ $skipped -eq 0 ] || { echo "Incomplete: part of the proof was left out of this bundle."; exit 2; }',
+    '',
+  );
+  return L.join('\n');
 }
 
 function verifyRefusal(c: CaseRecord, sig: ErrorSignature | undefined): string {
   const r = c.report;
   const deploys = r.timeline.filter((t) => t.kind === 'deploy');
   const bad = deploys.at(-1), prev = deploys.at(-2);
-  const lines = [
+  const L = [
     '#!/usr/bin/env bash',
-    `# Checks the evidence behind Culprit's refusal for ${c.id} without Culprit.`,
+    `# Checks the evidence behind Culprit's refusal for ${c.id} without Culprit. It only reads the log`,
+    '# file you give it; it runs no project code and changes nothing.',
     "# Usage: verify.sh <the service's JSON-lines log file>",
     'set -u',
     'L="${1:?usage: verify.sh <log file>}"',
     'pass=0; fail=0',
-    'more_than_zero() { if [ "$1" -gt 0 ]; then echo "ok    $2 ($1)"; pass=$((pass+1)); else echo "FAIL  $2 (found none)"; fail=$((fail+1)); fi; }',
+    "more_than_zero() { if [ \"$1\" -gt 0 ]; then printf 'ok    %s (%s)\\n' \"$2\" \"$1\"; pass=$((pass+1)); else printf 'FAIL  %s (found none)\\n' \"$2\"; fail=$((fail+1)); fi; }",
     'count() { grep -F -- "$1" "$L" | grep -cF -- "$2"; }',
     'first_ts() { grep -F -- "$1" "$L" | grep -E -- "$2" | head -1 | grep -o \'"ts":"[^"]*"\'; }',
   ];
   if (sig) {
     const err = `"name":"${sig.name}"`;
-    if (prev) lines.push(`more_than_zero "$(count ${quote(`"release":"${short(prev.ref)}"`)} ${quote(err)})" ${quote(`${sig.name} already occurs on the previous release ${short(prev.ref)}`)}`);
-    if (bad) lines.push(`more_than_zero "$(count ${quote(`"release":"${short(bad.ref)}"`)} ${quote(err)})" ${quote(`${sig.name} occurs on the failing release ${short(bad.ref)}`)}`);
-    lines.push(`echo "first ${sig.name}: $(first_ts ${quote(err)} .)  (deploy of ${short(bad?.ref)} at ${bad?.ts ?? '?'})"`);
+    if (prev) L.push(`more_than_zero "$(count ${quote(`"release":"${short(prev.ref)}"`)} ${quote(err)})" ${quote(`${sig.name} already occurs on the previous release ${short(prev.ref)}`)}`);
+    if (bad) L.push(`more_than_zero "$(count ${quote(`"release":"${short(bad.ref)}"`)} ${quote(err)})" ${quote(`${sig.name} occurs on the failing release ${short(bad.ref)}`)}`);
+    L.push(`printf 'first %s: %s  (deploy of %s at %s)\\n' ${quote(sig.name)} "$(first_ts ${quote(err)} .)" ${quote(short(bad?.ref))} ${quote(bad?.ts ?? '?')}`);
   } else {
-    lines.push(`n="$(grep -cE '"status":5[0-9][0-9]' "$L")"; if [ "$n" -eq 0 ]; then echo "ok    no server errors in the log"; pass=$((pass+1)); else echo "FAIL  $n server errors in the log"; fail=$((fail+1)); fi`);
+    L.push(`n="$(grep -cE '"status":5[0-9][0-9]' "$L")"; if [ "$n" -eq 0 ]; then echo "ok    no server errors in the log"; pass=$((pass+1)); else echo "FAIL  $n server errors in the log"; fail=$((fail+1)); fi`);
   }
   if (r.outcome.leading?.kind === 'infrastructure') {
-    lines.push(`more_than_zero "$(grep -F '"upstream"' "$L" | grep -cE '"status":5[0-9][0-9]|"error":')" 'calls to a dependency failed'`);
-    lines.push(`echo "first failed dependency call: $(first_ts '"upstream"' '"status":5[0-9][0-9]|"error":')"`);
+    L.push(`more_than_zero "$(grep -F '"upstream"' "$L" | grep -cE '"status":5[0-9][0-9]|"error":')" 'calls to a dependency failed'`);
+    L.push(`printf 'first failed dependency call: %s\\n' "$(first_ts '"upstream"' '"status":5[0-9][0-9]|"error":')"`);
   }
-  lines.push('echo "$pass checks passed, $fail failed"', '[ $fail -eq 0 ]', '');
-  return lines.join('\n');
+  L.push('printf \'%s checks passed, %s failed\\n\' "$pass" "$fail"', '[ $fail -eq 0 ]', '');
+  return L.join('\n');
 }
 
-function readme(c: CaseRecord): string {
+function readme(c: CaseRecord, omitted: Omitted): string {
   const o = c.report.outcome;
   return [
     `# Evidence bundle: ${c.id}`, '',
@@ -226,13 +265,16 @@ function readme(c: CaseRecord): string {
     '- `postmortem.md`: timeline, impact, cause, fix, why CI missed it, prevention.',
     '- `manifest.json`: every recorded fact, with full revision IDs, commands and test counts.',
     '- `runs/`: the output of each proof run.',
-    ...(c.report.reproTest ? ['- `repro/`: the reproducing test.'] : []),
-    ...(c.report.fix ? ['- `fix.patch`: the verified patch.'] : []),
+    ...(c.report.reproTest && !omitted.repro ? ['- `repro/`: the reproducing test.'] : []),
+    ...(c.report.fix && !omitted.patch ? ['- `fix.patch`: the verified patch.'] : []),
     '- `verify.sh`: checks the result without Culprit.', '',
     '## Check it yourself', '',
     ...(o.confirmedSha
-      ? ['Needs git and Node. In a clone of the repository:', '', fence(`bash /path/to/this/bundle/verify.sh`, 'bash'), '',
-        'It checks out the parent, the guilty commit and the failing deploy, runs the repro test on each, then applies `fix.patch`, compares the tree hash, and runs the repro test and the full suite. It restores your branch at the end.']
+      ? ['Needs git and Node. From inside a clone of the repository:', '', fence(`bash /path/to/this/bundle/verify.sh`, 'bash'), '',
+        'It works in a temporary git worktree, removed on exit, so your working tree is never touched. There it runs the repro test on the parent, the guilty commit and the failing deploy, then applies `fix.patch`, compares the tree hash with the verified one, and runs the repro test and the full suite. Exit status: 0 all checks passed, 1 a check failed, 2 part of the proof is missing from the bundle.', '',
+        '**It runs code on your machine without a sandbox:** the repro test in `repro/`, which a model wrote, and the project\'s suite. Read `repro/` first.',
+        ...(omitted.repro ? ['', `**The repro test was ${omitted.repro}.**`] : []),
+        ...(omitted.patch ? ['', `**fix.patch was ${omitted.patch}.**`] : [])]
       : ['Needs the service\'s log file:', '', fence('bash verify.sh /path/to/service.log.jsonl', 'bash'), '',
         'It counts the error on the previous and the failing release and shows when the error and any failing dependency calls began.']),
     '', 'Paths on the machine that ran Culprit are shown as `<repo>`, `<checkout>`, `<tmp>` or `~`; secrets are removed.', '',
