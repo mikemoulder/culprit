@@ -12,6 +12,9 @@ export interface Alert {
   repo: string;
   logFile: string;
   deploysFile: string;
+  /** End of the evidence window (logs up to here). Defaults to ts. A webhook arrives after the event it
+   *  reports, and the matching log line may be written after the event time. */
+  evidenceUntil?: string;
   /** The full test suite as argv, from the service registry. Default: npm test --silent. */
   testCommand?: string[];
 }

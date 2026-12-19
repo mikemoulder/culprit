@@ -62,3 +62,12 @@ test('every checked card carries the claim its check tested as its title', () =>
   for (const kind of ['config_change', 'dependency_change', 'traffic_or_data', 'infrastructure', 'input_data'] as const) assert.equal(checked(c, kind).title, CLAIM[kind]);
   assert.equal(checked(c, 'code_change', c.bug).title, CLAIM.code(c.bug, 'discounts: normalize codes from mobile clients'));
 });
+
+test('the evidence window ends at evidenceUntil, not at the event time: a log line written just after the event still counts', () => {
+  const c = makeRepo();
+  const lastError = gather(c.alert).signatures[0].lastSeen;
+  const early = { ...c.alert, ts: new Date(Date.parse(lastError) - 1).toISOString() };
+  assert.ok(gather(early).signatures[0].count < gather(c.alert).signatures[0].count, 'without a separate window end the last error is lost');
+  const fixed = gather({ ...early, evidenceUntil: new Date(Date.parse(lastError) + 1000).toISOString() });
+  assert.equal(fixed.signatures[0].count, gather(c.alert).signatures[0].count);
+});

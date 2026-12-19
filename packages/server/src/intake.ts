@@ -38,11 +38,11 @@ type Parsed = { ok: true; alert: Alert } | { ok: false; error: string };
 const str = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
 
 /** Validate an alert payload and bind it to a registered service. */
-export function parseAlert(body: unknown, reg: Registry): Parsed {
+export function parseAlert(body: unknown, reg: Registry, receivedAt: Date = new Date()): Parsed {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'the alert must be a JSON object' };
   const b = body as Record<string, any>;
-  for (const k of ['repo', 'logFile', 'deploysFile', 'testCommand']) {
-    if (k in b) return { ok: false, error: `${k} is set by the server's service registry and may not be sent in an alert; send "service" instead` };
+  for (const k of ['repo', 'logFile', 'deploysFile', 'testCommand', 'evidenceUntil']) {
+    if (k in b) return { ok: false, error: k === 'evidenceUntil' ? 'evidenceUntil is set by the server when the alert arrives' : `${k} is set by the server's service registry and may not be sent in an alert; send "service" instead` };
   }
   if (!str(b.id, 64) || !/^[\w-]+$/.test(b.id)) return { ok: false, error: 'id must be 1-64 letters, digits, dash or underscore' };
   if (!str(b.service, 64)) return { ok: false, error: 'service is required' };
@@ -63,7 +63,7 @@ export function parseAlert(body: unknown, reg: Registry): Parsed {
   return {
     ok: true,
     alert: {
-      id: b.id, ts: new Date(b.ts).toISOString(), service: b.service, env, severity, title: b.title, release: b.release,
+      id: b.id, ts: new Date(b.ts).toISOString(), evidenceUntil: new Date(Math.max(Date.parse(b.ts), receivedAt.getTime())).toISOString(), service: b.service, env, severity, title: b.title, release: b.release,
       signal: { route: sig.route, errorRate: sig.errorRate ?? 0, window: sig.window ?? '', threshold: sig.threshold ?? 0 },
       ...(s ? { signature: { name: s.name, code: s.code, message: s.message } } : {}),
       repo: svc.repo, logFile: svc.logs.file, deploysFile: svc.deploys.file, testCommand: svc.testCommand,

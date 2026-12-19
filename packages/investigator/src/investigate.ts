@@ -341,7 +341,8 @@ export interface Context {
  * no deploy record is flagged, not silently replaced.
  */
 export function gather(alert: Alert): Context {
-  const logs = readLogs(alert.logFile).filter((l) => l.ts <= alert.ts);
+  const until = alert.evidenceUntil && alert.evidenceUntil > alert.ts ? alert.evidenceUntil : alert.ts;
+  const logs = readLogs(alert.logFile).filter((l) => l.ts <= until);
   const deploys = readDeploys(alert.deploysFile).filter((d) => d.ts <= alert.ts).sort((a, b) => a.ts.localeCompare(b.ts));
   const matched = [...deploys].reverse().find((d) => d.shortSha === alert.release || (alert.release.length >= 7 && d.sha.startsWith(alert.release)));
   const badDeploy = matched ?? deploys.at(-1);

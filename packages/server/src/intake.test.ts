@@ -57,3 +57,14 @@ test('the request body is capped', async () => {
   await assert.rejects(readBodyCapped(big as any, 65_536), BodyTooLarge);
   assert.deepEqual(await readBodyCapped(Readable.from([Buffer.from('{"a":1}')]) as any, 65_536), Buffer.from('{"a":1}'));
 });
+
+test('the evidence window runs to when the alert was received, never before its event time', () => {
+  const now = new Date('2026-12-19T12:00:03.000Z');
+  const r = parseAlert(ok, reg, now);
+  assert.ok(r.ok);
+  assert.equal(r.alert.ts, '2026-12-19T12:00:00.000Z');
+  assert.equal(r.alert.evidenceUntil, '2026-12-19T12:00:03.000Z');
+  const late = parseAlert(ok, reg, new Date('2026-12-19T11:00:00.000Z'));
+  assert.ok(late.ok && late.alert.evidenceUntil === late.alert.ts);
+  assert.equal(parseAlert({ ...ok, evidenceUntil: '2030-01-01T00:00:00Z' }, reg).ok, false, 'callers cannot set it');
+});
