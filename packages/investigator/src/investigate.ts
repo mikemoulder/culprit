@@ -17,6 +17,8 @@ export interface InvestigateOptions {
   llm?: LlmClient;
   /** Per-run timeout for a single test file, in ms. */
   testTimeoutMs?: number;
+  /** Override every hedge delay (tests use 0 to start both lanes at once). */
+  hedgeMs?: number;
 }
 
 export type LlmClient = Pick<Llm, 'chat' | 'json' | 'calls'>;
@@ -39,6 +41,19 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
   const record = (run: TestRun) => { proofRuns.push(run); emit({ type: 'test_run', run }); return run; };
   const runRepro = (sha: string, role: RunRole, label: string, test: { path: string; code: string }) =>
     sandbox.runTestFile(sandbox.checkout(sha, role), test.path, { label, sha, role, content: test.code }).then(record);
+  const hedgeFor = (k: keyof typeof HEDGE_MS) => opts.hedgeMs ?? HEDGE_MS[k];
+  let ctx: Context | undefined;
+  /** Every alert ends in a report. When the investigation cannot continue, the report says why. */
+  const bail = (reason: string, partial: { timeline?: TimelineItem[]; hypotheses?: Hypothesis[] } = {}): Report => {
+    const outcome: Outcome = { status: 'inconclusive', deploySha: ctx?.badDeploy.sha ?? '', causeConfidence: 'low', fixReadiness: 'not_attempted', headline: 'No cause confirmed.', reasons: [reason] };
+    const report: Report = {
+      alertId: alert.id, rootCause: `${alert.title}: no cause confirmed. ${reason}`, rootCauseDeterministic: true, outcome,
+      service: alert.service, deploySha: ctx?.badDeploy.sha, proofRuns, hypotheses: partial.hypotheses ?? [], timeline: partial.timeline ?? [],
+      llmCalls: llm.calls, durationMs: Math.round(performance.now() - started),
+    };
+    emit({ type: 'report', report });
+    return report;
+  };
   const step = async <T>(name: string, fn: () => Promise<T> | T, detail?: (r: T) => string): Promise<T> => {
     emit({ type: 'step', step: name, status: 'running' });
     try {
@@ -53,22 +68,28 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
 
   try {
     // 1. Gather ------------------------------------------------------------------
-    const ctx = await step('gather', () => gather(alert), (c) => `${c.signatures.reduce((n, s) => n + s.count, 0)} errors in ${c.signatures.length} group(s), ${c.candidates.length} commit(s) since last healthy deploy ${c.lastGood?.shortSha ?? '(none)'}`);
-    emit({ type: 'signatures', items: ctx.signatures });
-    const sig = ctx.signatures[0];
-    if (!sig) throw new Error('No server errors found in the logs for this alert.');
+    ctx = await step('gather', () => gather(alert), (c) => `${c.signatures.reduce((n, s) => n + s.count, 0)} errors in ${c.signatures.length} group(s), ${c.candidates.length} commit(s) since last healthy deploy ${c.lastGood?.shortSha ?? '(none)'}`);
+    const c = ctx;
+    emit({ type: 'signatures', items: c.signatures });
+    const sig = c.signatures[0];
+    if (!sig) {
+      emit({ type: 'step', step: 'report', status: 'done', detail: 'no server errors to investigate' });
+      return bail(`No server errors were found in the logs for this alert (${alert.signal.route}, release ${alert.release}), so there is nothing to reproduce. Check that the log source covers the alert window.`);
+    }
     const production = { name: sig.name, code: sig.code, message: sig.message, stackFiles: sig.stackFiles };
 
     // 2. Timeline ----------------------------------------------------------------
-    const timeline = await step('timeline', () => buildTimeline(alert, ctx), (t) => `${t.length} events`);
+    const timeline = await step('timeline', () => buildTimeline(alert, c), (t) => `${t.length} events`);
     emit({ type: 'timeline', items: timeline });
 
     // 3. Hypotheses: proposed by the model, checked against the evidence ---------
-    const hypotheses = await step('hypotheses', () => proposeHypotheses(llm, alert, ctx, sig), (h) => `${h.length} hypotheses`);
+    const proposed = await step('hypotheses', () => proposeHypotheses(llm, alert, c, sig, hedgeFor('hypotheses')),
+      (h) => (h.modelError ? `model unavailable (${h.modelError}); ${h.items.length} hypotheses from the deploy and baseline checks` : `${h.items.length} hypotheses`));
+    const hypotheses = proposed.items;
     emit({ type: 'hypotheses', items: hypotheses });
     await step('check', async () => {
       await Promise.all(hypotheses.map(async (h) => {
-        checkHypothesis(h, ctx, sig);
+        checkHypothesis(h, c, sig);
         emit({ type: 'hypothesis', item: h });
       }));
     }, () => {
@@ -80,8 +101,8 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     const codeSuspects = hypotheses
       .filter((h) => h.kind === 'code_change' && h.status === 'supported' && h.suspectSha)
       .sort((a, b) => score(b) - score(a));
-    const suspectCommits = codeSuspects.map((h) => ctx.candidates.find((c) => c.sha === h.suspectSha)!).filter(Boolean);
-    const merges = hasMerges(repo, ctx.lastGood?.sha, ctx.badDeploy.sha);
+    const suspectCommits = codeSuspects.map((h) => c.candidates.find((c) => c.sha === h.suspectSha)!).filter(Boolean);
+    const merges = hasMerges(repo, c.lastGood?.sha, c.badDeploy.sha);
     const maxRepro = opts.maxReproAttempts ?? 3;
 
     let suspect: Commit | undefined = suspectCommits[0];
@@ -94,26 +115,36 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
       const parent = parentOf(repo, only.sha);
       if (!parent) reproNote = `${only.shortSha} has no parent commit to compare against.`;
       else {
-        repro = await step('reproduce', () => reproduce(llm, sandbox, repo, { bad: only.sha, good: parent, commits: [only], badRole: 'suspect', goodRole: 'parent', badLabel: 'repro on suspect', goodLabel: 'repro on parent' }, sig, production, emit, record, maxRepro),
-          (r) => (r ? `repro test fails on ${only.shortSha}, passes on parent` : 'could not reproduce'));
-        if (!repro) reproNote = `No valid reproducing test after ${maxRepro} attempts.`;
-        // The deploy may carry later commits on top of the suspect: it must still fail the same way.
-        else if (ctx.badDeploy.sha !== only.sha) await runRepro(ctx.badDeploy.sha, 'deploy', 'repro on failing deploy', repro);
+        const r = await step('reproduce', () => reproduce(llm, sandbox, repo, { bad: only.sha, good: parent, commits: [only], badRole: 'suspect', goodRole: 'parent', badLabel: 'repro on suspect', goodLabel: 'repro on parent' }, sig, production, emit, record, maxRepro, hedgeFor('repro')),
+          (r) => (r.test ? `repro test fails on ${only.shortSha}, passes on parent` : r.note));
+        repro = r.test;
+        if (!repro) reproNote = r.note;
+        else {
+          // Run the accepted pair again in fresh checkouts, so a flaky test is caught here too.
+          const test = repro;
+          await Promise.all([
+            runRepro(only.sha, 'suspect', 'repro on suspect (rerun)', test),
+            runRepro(parent, 'parent', 'repro on parent (rerun)', test),
+            // The deploy may carry later commits on top of the suspect: it must still fail the same way.
+            ...(c.badDeploy.sha !== only.sha ? [runRepro(c.badDeploy.sha, 'deploy', 'repro on failing deploy', test)] : []),
+          ]);
+        }
       }
       emit({ type: 'step', step: 'bisect', status: 'skipped', detail: 'one suspect commit: nothing to bisect' });
     } else if (suspectCommits.length > 1) {
       // 5. Several commits fit the evidence. Reproduce across the whole deploy, then bisect.
-      const good = parentOf(repo, ctx.candidates[0].sha) ?? ctx.lastGood?.sha;
+      const good = parentOf(repo, c.candidates[0].sha) ?? c.lastGood?.sha;
       if (!good) reproNote = 'No healthy commit before the deploy to compare against.';
       else {
-        repro = await step('reproduce', () => reproduce(llm, sandbox, repo, { bad: ctx.badDeploy.sha, good, commits: suspectCommits, badRole: 'deploy', goodRole: 'last_healthy', badLabel: 'repro on failing deploy', goodLabel: 'repro on last healthy deploy' }, sig, production, emit, record, maxRepro),
-          (r) => (r ? `repro test fails on deploy ${ctx.badDeploy.shortSha}, passes on ${good.slice(0, 7)}` : 'could not reproduce'));
-        if (!repro) reproNote = `No valid reproducing test after ${maxRepro} attempts.`;
+        const r = await step('reproduce', () => reproduce(llm, sandbox, repo, { bad: c.badDeploy.sha, good, commits: suspectCommits, badRole: 'deploy', goodRole: 'last_healthy', badLabel: 'repro on failing deploy', goodLabel: 'repro on last healthy deploy' }, sig, production, emit, record, maxRepro, hedgeFor('repro')),
+          (r) => (r.test ? `repro test fails on deploy ${c.badDeploy.shortSha}, passes on ${good.slice(0, 7)}` : r.note));
+        repro = r.test;
+        if (!repro) reproNote = r.note;
         else {
           const test = repro;
-          const b = await step('bisect', () => bisect(ctx.candidates, (c) => runRepro(c.sha, 'bisect', `repro on ${c.shortSha} (bisect)`, test)),
+          const b = await step('bisect', () => bisect(c.candidates, (c) => runRepro(c.sha, 'bisect', `repro on ${c.shortSha} (bisect)`, test)),
             (r) => r.status === 'found'
-              ? `First failing commit is ${r.first!.shortSha}: ${ctx.candidates.length} commits, ${r.steps} test ${r.steps === 1 ? 'run' : 'runs'}${merges ? ' (history has merges)' : ''}`
+              ? `First failing commit is ${r.first!.shortSha}: ${c.candidates.length} commits, ${r.steps} test ${r.steps === 1 ? 'run' : 'runs'}${merges ? ' (history has merges)' : ''}`
               : r.reason!);
           if (b.status === 'found') {
             suspect = b.first!;
@@ -135,12 +166,12 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     const parentSha = suspect ? parentOf(repo, suspect.sha) ?? undefined : undefined;
     const pathFiles = sig.stackFiles;
     const observed = {
-      deploySha: ctx.badDeploy.sha, suspectedSha: suspect?.sha, parentSha, order: ctx.candidates.map((c) => c.sha), merges,
+      deploySha: c.badDeploy.sha, suspectedSha: suspect?.sha, parentSha, order: c.candidates.map((c) => c.sha), merges,
       production, pathFiles, repro, reproNote, bisectNote, runs: proofRuns, fixAttempted: false,
     };
     let outcome = decideOutcome(observed);
     if (repro) emit({ type: 'artifact', name: 'repro_test', content: repro.code });
-    applyOutcome(hypotheses, outcome, ctx, proofRuns, repro, emit);
+    applyOutcome(hypotheses, outcome, c, proofRuns, repro, emit);
 
     // 7. Fix: only for a confirmed cause; verified again on a clean checkout ---------
     let fix: Report['fix'];
@@ -149,7 +180,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
       emit({ type: 'step', step: 'fix', status: 'running' });
       let result: FixResult;
       try {
-        result = await proposeFix(llm, sandbox, repo, ctx.badDeploy.sha, guilty, test, sig, emit, record, opts.maxFixAttempts ?? 3);
+        result = await proposeFix(llm, sandbox, repo, c.badDeploy.sha, guilty, test, sig, emit, record, opts.maxFixAttempts ?? 3, hedgeFor('fix'));
       } catch (err) {
         result = { note: `Fix generation failed: ${(err as Error).message.split('\n')[0]}` };
       }
@@ -183,7 +214,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
       suspectAuthor: suspect?.author.replace(/ <.*>/, ''),
       parentSha,
       service: alert.service,
-      deploySha: ctx.badDeploy.sha,
+      deploySha: c.badDeploy.sha,
       reproTest: repro,
       fix,
       proofRuns,
@@ -194,6 +225,9 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     };
     emit({ type: 'report', report });
     return report;
+  } catch (err) {
+    console.error(`[${alert.id}] investigation stopped:`, err);
+    return bail(`The investigation stopped: ${(err as Error).message.split('\n')[0]}`);
   } finally {
     if (!opts.keepSandboxes) sandbox.cleanup();
   }
@@ -272,9 +306,10 @@ function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
 
 const KINDS: HypothesisKind[] = ['code_change', 'config_change', 'dependency_change', 'traffic_or_data', 'infrastructure'];
 
-async function proposeHypotheses(llm: LlmClient, alert: Alert, ctx: Context, sig: ErrorSignature): Promise<Hypothesis[]> {
+async function proposeHypotheses(llm: LlmClient, alert: Alert, ctx: Context, sig: ErrorSignature, hedgeMs: number): Promise<{ items: Hypothesis[]; modelError?: string }> {
   const commits = ctx.candidates.map((c) => `- ${c.shortSha} "${c.subject}" by ${c.author.replace(/ <.*>/, '')}; files: ${c.files.join(', ')}`).join('\n');
   type Proposed = { hypotheses: { kind: string; title: string; rationale: string; suspectSha?: string }[] };
+  let modelError: string | undefined;
   const reply = (await hedged((signal, lane) => llm.json<Proposed>({
     signal,
     purpose: lane === 1 ? 'propose hypotheses' : 'propose hypotheses (hedge)',
@@ -293,7 +328,7 @@ ${commits || '(none)'}
 
 List 3 to 5 competing hypotheses for the root cause, most likely first. Include at least one that is NOT a code change.
 JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|traffic_or_data|infrastructure","title":"short","rationale":"one sentence citing the evidence","suspectSha":"short sha, only for code_change"}]}`,
-  }), HEDGE_MS.hypotheses)) ?? { hypotheses: [] };
+  }), hedgeMs).catch((err: Error) => { modelError = err.message.split('\n')[0].slice(0, 160); return null; })) ?? { hypotheses: [] };
   const hyps: Hypothesis[] = [];
   for (const h of reply.hypotheses ?? []) {
     const kind = (KINDS.includes(h.kind as HypothesisKind) ? h.kind : 'infrastructure') as HypothesisKind;
@@ -312,7 +347,7 @@ JSON shape: {"hypotheses":[{"kind":"code_change|config_change|dependency_change|
   for (const k of ['config_change', 'traffic_or_data'] as const) {
     if (!hyps.some((h) => h.kind === k)) hyps.push({ id: `h${hyps.length + 1}`, kind: k, title: k === 'config_change' ? 'Configuration change' : 'Unusual traffic or input data', rationale: 'Baseline alternative to a code regression.', status: 'open', evidence: [] });
   }
-  return hyps;
+  return { items: hyps, modelError };
 }
 
 /** Deterministic checks: each hypothesis is supported or eliminated by evidence, not by the model's opinion. */
@@ -408,7 +443,7 @@ function sourceContext(repo: string, sha: string, files: string[], limit = 14_00
 
 interface ReproTarget { bad: string; good: string; commits: Commit[]; badRole: RunRole; goodRole: RunRole; badLabel: string; goodLabel: string }
 
-async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: ReproTarget, sig: ErrorSignature, production: ProductionError, emit: Emit, record: (r: TestRun) => TestRun, maxAttempts: number): Promise<Report['reproTest']> {
+async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: ReproTarget, sig: ErrorSignature, production: ProductionError, emit: Emit, record: (r: TestRun) => TestRun, maxAttempts: number, hedgeMs: number): Promise<{ test?: NonNullable<Report['reproTest']>; note: string }> {
   const bad7 = t.bad.slice(0, 7), good7 = t.good.slice(0, 7);
   const tests = existingTests(repo, t.bad);
   const testDir = tests[0]?.includes('/') ? tests[0].slice(0, tests[0].lastIndexOf('/')) : 'test';
@@ -423,6 +458,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
   const diffs = t.commits.map((c) => `Commit ${c.shortSha}: ${c.subject}\n${c.body}\n${c.diff.slice(0, budget)}`).join('\n\n');
 
   let feedback = '';
+  let modelError: string | undefined;
   for (let round = 1; round <= maxAttempts; round++) {
     const prompt = buildPrompt(feedback);
     const result = await hedged(async (signal, lane) => {
@@ -451,13 +487,16 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
       if (!onGood.passed) { feedback = `\nYour previous test also FAILED on ${good7}, so it tests something else. Output there:\n${summarizeRun(onGood, 1500)}`; return null; }
       const rel = failureRelevance(onBad, production, { path, code }, pathFiles);
       if (!rel.kind) { feedback = `\nYour previous test failed on ${bad7}, but not because of the production defect: ${rel.detail}. It must fail with the production error, or with an assertion in a test that calls code on the failing stack (${pathFiles.join(', ')}).`; return null; }
-      record({ ...onBad, role: t.badRole });
-      record({ ...onGood, role: t.goodRole });
-      return { path, code };
-    }, HEDGE_MS.repro);
-    if (result) return result;
+      return { path, code, onBad, onGood };
+    }, hedgeMs).catch((err: Error) => { modelError = err.message.split('\n')[0].slice(0, 160); return null; });
+    if (result) {
+      // Roles are given only after a winner is chosen: a second lane can never add its own runs to the proof.
+      record({ ...result.onBad, role: t.badRole });
+      record({ ...result.onGood, role: t.goodRole });
+      return { test: { path: result.path, code: result.code }, note: '' };
+    }
   }
-  return undefined;
+  return { note: modelError ? `The model was unavailable while writing the repro test (${modelError}), so the suspect is not proven.` : `No valid reproducing test after ${maxAttempts} attempts.` };
 
   function buildPrompt(fb: string) {
     return `Production error (${sig.count}x since deploy):
@@ -495,7 +534,7 @@ interface FixResult { fix?: NonNullable<Report['fix']>; note: string }
  * test and the full suite, then re-verifies the exact exported patch on a clean checkout of the
  * failing deploy next to a baseline suite run, and records the resulting git tree.
  */
-async function proposeFix(llm: LlmClient, sandbox: Sandbox, repo: string, headSha: string, suspect: Commit, repro: NonNullable<Report['reproTest']>, sig: ErrorSignature, emit: Emit, record: (r: TestRun) => TestRun, maxAttempts: number): Promise<FixResult> {
+async function proposeFix(llm: LlmClient, sandbox: Sandbox, repo: string, headSha: string, suspect: Commit, repro: NonNullable<Report['reproTest']>, sig: ErrorSignature, emit: Emit, record: (r: TestRun) => TestRun, maxAttempts: number, hedgeMs: number): Promise<FixResult> {
   const head7 = headSha.slice(0, 7);
   const allow = fixAllowlist(suspect.files, sig.stackFiles).filter((p) => fileAt(repo, headSha, p) !== null);
   if (!allow.length) return { note: `${suspect.shortSha} changes no application source that a fix may edit.` };
@@ -557,7 +596,7 @@ FILE: path/to/file
       }
       feedback = `\nYour previous fix did not pass.${!reproRun.passed ? `\nRepro test output:\n${summarizeRun(reproRun, 1500)}` : ''}${!suiteRun.passed ? `\nExisting suite output:\n${summarizeRun(suiteRun, 1500)}` : ''}`;
       return null;
-    }, HEDGE_MS.fix);
+    }, hedgeMs).catch(() => null);
     if (!result) continue;
 
     // Independent check: the exported patch alone, plus the repro test, on a fresh checkout.

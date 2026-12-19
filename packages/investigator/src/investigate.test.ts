@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test as plainTest } from 'node:test';
 import { buildPrTree } from './github.js';
-import { investigate, type LlmClient } from './investigate.js';
+import { investigate, type InvestigateOptions, type LlmClient } from './investigate.js';
 import { extractJson, type ChatOptions } from './llm.js';
 import type { Alert, InvestigationEvent, LlmCall } from './types.js';
 
@@ -30,7 +30,8 @@ const FIXED = "export function normalize(code) {\n  if (code == null) return nul
 const REPRO = "Checks that a quote without a code works.\n```js\nimport test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { quote } from '../src/checkout.js';\n\ntest('quote without a discount code does not crash', () => assert.equal(quote('mug', null), 1200));\n```\n";
 
 let n = 0;
-function makeRepo() {
+function makeRepo(o: { rename?: boolean; errors?: boolean } = {}) {
+  const rename = o.rename ?? true, errors = o.errors ?? true;
   const dir = join(ROOT, `case${++n}`);
   const repo = join(dir, 'shop');
   mkdirSync(repo, { recursive: true });
@@ -41,7 +42,7 @@ function makeRepo() {
   const healthy = g('rev-parse', 'HEAD');
   write({ 'src/discounts.js': BUG }); g('commit', '-qam', 'discounts: normalize codes from mobile clients');
   const bug = g('rev-parse', 'HEAD');
-  write({ 'src/catalog.js': "export const items = { mug: 1200, beanie: 900 };\n" }); g('commit', '-qam', 'catalog: winter collection');
+  if (rename) { write({ 'src/catalog.js': "export const items = { mug: 1200, beanie: 900 };\n" }); g('commit', '-qam', 'catalog: winter collection'); }
   const deploy = g('rev-parse', 'HEAD');
   const s7 = (s: string) => s.slice(0, 7);
   const t = (sec: number) => new Date(Date.UTC(2026, 11, 19, 12, 0, sec)).toISOString();
@@ -52,7 +53,7 @@ function makeRepo() {
   const stack = "TypeError: Cannot read properties of null (reading 'trim')\n    at normalize (/srv/shop/src/discounts.js:2:15)\n    at quote (/srv/shop/src/checkout.js:5:13)";
   const logs = [];
   for (let i = 0; i < 10; i++) logs.push({ ts: t(1 + i), level: 'info', event: 'request', release: s7(healthy), route: 'POST /checkout', status: 200 });
-  for (let i = 0; i < 10; i++) logs.push({ ts: t(31 + i), level: i % 2 ? 'error' : 'info', event: 'request', release: s7(deploy), route: 'POST /checkout', status: i % 2 ? 500 : 200, ...(i % 2 ? { error: { name: 'TypeError', message: "Cannot read properties of null (reading 'trim')", stack } } : {}) });
+  for (let i = 0; i < 10; i++) logs.push({ ts: t(31 + i), level: i % 2 ? 'error' : 'info', event: 'request', release: s7(deploy), route: 'POST /checkout', status: errors && i % 2 ? 500 : 200, ...(errors && i % 2 ? { error: { name: 'TypeError', message: "Cannot read properties of null (reading 'trim')", stack } } : {}) });
   writeFileSync(join(dir, 'logs.jsonl'), logs.map((l) => JSON.stringify(l)).join('\n') + '\n');
   const alert: Alert = {
     id: `alert_it${n}`, ts: t(50), service: 'ember-goods', env: 'production', severity: 'high', title: 'Checkout errors',
@@ -87,10 +88,10 @@ const hypotheses = (bug: string, deploy: string) => JSON.stringify({ hypotheses:
 ] });
 const fix = (files: Record<string, string>) => `Guard null codes.\n${Object.entries(files).map(([p, c]) => `FILE: ${p}\n\`\`\`js\n${c}\`\`\``).join('\n')}\n`;
 
-async function run(c: ReturnType<typeof makeRepo>, replies: Record<string, Reply>) {
+async function run(c: ReturnType<typeof makeRepo>, replies: Record<string, Reply>, extra: Partial<InvestigateOptions> = {}) {
   const events: InvestigationEvent[] = [];
   const llm = fakeLlm({ 'propose hypotheses': hypotheses(c.bug, c.deploy), 'write repro test': REPRO, 'write root cause summary': 'Summary from the model.', ...replies });
-  const report = await investigate(c.alert, (e) => events.push(e), { llm, workDir: join(c.dir, 'work'), keepSandboxes: false });
+  const report = await investigate(c.alert, (e) => events.push(e), { llm, workDir: join(c.dir, 'work'), keepSandboxes: false, ...extra });
   return { report, events, llm };
 }
 
@@ -183,5 +184,45 @@ test('when the summary model fails, the verified result stands with a factual su
   assert.equal(report.outcome.status, 'verified_fix');
   assert.equal(report.rootCauseDeterministic, true);
   assert.match(report.rootCause, new RegExp(`caused by ${c.bug.slice(0, 7)}`));
+});
+
+test('model outage while proposing hypotheses: deterministic candidates carry the case to a verified fix', async () => {
+  const c = makeRepo();
+  const { report } = await run(c, { 'propose hypotheses': () => { throw new Error('502 from the model'); }, 'write fix': fix({ 'src/discounts.js': FIXED }) });
+  assert.equal(report.outcome.status, 'verified_fix', report.outcome.reasons.join('\n'));
+  assert.equal(report.outcome.confirmedSha, c.bug);
+});
+
+test('model outage while writing the repro test: the case ends correlated, with the reason', async () => {
+  const c = makeRepo({ rename: false });
+  const { report } = await run(c, { 'write repro test': () => { throw new Error('connection reset'); } });
+  assert.equal(report.outcome.status, 'correlated');
+  assert.match(report.outcome.reasons[0], /model was unavailable.*connection reset/i);
+  assert.equal(report.fix, undefined);
+});
+
+test('logs with no server errors still end in a report', async () => {
+  const c = makeRepo({ errors: false });
+  const { report, events } = await run(c, {});
+  assert.equal(report.outcome.status, 'inconclusive');
+  assert.match(report.outcome.reasons[0], /no server errors/i);
+  assert.ok(events.some((e) => e.type === 'report'));
+});
+
+test('single suspect: the accepted pair is rerun in fresh checkouts', async () => {
+  const c = makeRepo({ rename: false });
+  const { report } = await run(c, { 'write fix': fix({ 'src/discounts.js': FIXED }) });
+  assert.equal(report.outcome.status, 'verified_fix', report.outcome.reasons.join('\n'));
+  const at = (sha: string) => report.proofRuns!.filter((r) => r.sha === sha && !r.patched && r.role !== 'baseline_suite').length;
+  assert.equal(at(c.bug), 2);
+  assert.equal(at(c.healthy), 2);
+});
+
+test('only the winning lane becomes proof, even when both lanes finish together', async () => {
+  const c = makeRepo({ rename: false });
+  const other = REPRO.replace("quote without a discount code does not crash", "a null code is treated as no code");
+  const { report } = await run(c, { 'write repro test': (_k, o) => (o.purpose.includes('hedge') ? other : REPRO), 'write fix': fix({ 'src/discounts.js': FIXED }) }, { hedgeMs: 0 });
+  const names = new Set(report.proofRuns!.filter((r) => !r.passed && !r.patched).flatMap((r) => [...r.output.matchAll(/not ok \d+ - (.*)/g)].map((m) => m[1])));
+  assert.equal(names.size, 1, [...names].join(' | '));
 });
 });
