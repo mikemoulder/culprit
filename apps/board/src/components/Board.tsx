@@ -140,6 +140,15 @@ function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
           <ul className="verdict-reasons" aria-label="Why">
             {o.reasons.map((x, i) => <li key={i}>{x}</li>)}
           </ul>
+          {r.ciGap ? (
+            <div className="verdict-next">
+              <h3>Why CI missed it</h3>
+              <ul>
+                <li>{[r.ciGap.suite ? `The existing suite ${r.ciGap.suite.passed ? 'passed' : 'failed'} on the failing deploy${r.ciGap.suite.tests != null ? ` (${r.ciGap.suite.tests} tests)` : ''}.` : '', r.ciGap.closest ? `Closest test: ${r.ciGap.closest.path}, which imports ${r.ciGap.closest.imports.join(', ')}.` : 'No existing test imports the changed files or the failing stack.'].filter(Boolean).join(' ')}</li>
+                {r.ciGap.allowances.map((a, i) => <li key={i}><span className="mono">{a.file}:{a.line}</span> {a.note}: <code>{a.code.slice(0, 120)}</code></li>)}
+              </ul>
+            </div>
+          ) : null}
           {o.nextChecks?.length ? (
             <div className="verdict-next">
               <h3>Check next</h3>

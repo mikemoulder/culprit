@@ -4,8 +4,9 @@ import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
 import { Llm, extractCode, hedged } from './llm.js';
 import { CLAIM, CONDITION_KINDS, claimTitle } from './claims.js';
-import { applyEdits, checkFixPaths, fixAllowlist, parseEdits } from './patch.js';
-import { OUTCOME_LABEL, clearedBecause, decideOutcome, failureRelevance, isBrokenTest, messageCore, type ProductionError } from './proof.js';
+import { stackFunctions, whyCiMissed } from './ci.js';
+import { applyEdits, checkFixPaths, fixAllowlist, isProductionSource, parseEdits } from './patch.js';
+import { OUTCOME_LABEL, clearedBecause, countTests, decideOutcome, failureRelevance, isBrokenTest, messageCore, type ProductionError } from './proof.js';
 import { Sandbox, summarizeRun } from './sandbox.js';
 import { commitsBetween, fileAt, git, groupErrors, parentOf, readDeploys, readLogs, releaseStats } from './sources.js';
 import type { Alert, Commit, Deploy, Emit, ErrorSignature, Evidence, Hypothesis, HypothesisKind, LogEvent, Outcome, Report, RunRole, TestRun, TimelineItem } from './types.js';
@@ -208,6 +209,14 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
       emit({ type: 'step', step: 'fix', status: 'skipped', detail: 'no confirmed cause to fix' });
     }
 
+    // Why CI missed it: quoted from the existing tests at the failing deploy, only for a proven cause.
+    let ciGap: Report['ciGap'];
+    if (outcome.confirmedSha) {
+      const guilty = c.candidates.find((x) => x.sha === outcome!.confirmedSha);
+      const base = proofRuns.find((r) => r.role === 'baseline_suite');
+      ciGap = whyCiMissed((p) => fileAt(repo, c.badDeploy.sha, p), existingTests(repo, c.badDeploy.sha), (guilty?.files ?? []).filter((f) => isProductionSource(f)), sig.stackFiles, stackFunctions(sig.sampleStack), base ? { passed: base.passed, tests: countTests(base.output) } : undefined);
+    }
+
     // 8. Report: the facts first; the model only phrases them ---------------------
     let deterministic = false;
     const final = outcome;
@@ -234,6 +243,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
       deploySha: c.badDeploy.sha,
       reproTest: repro,
       fix,
+      ciGap,
       proofRuns,
       hypotheses,
       timeline,

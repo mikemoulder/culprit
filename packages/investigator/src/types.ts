@@ -183,6 +183,8 @@ export interface Report {
   rootCause: string;
   /** True when rootCause was written from the facts without the model. */
   rootCauseDeterministic?: boolean;
+  /** Which existing test came closest and what its code allowed (only for a confirmed cause). */
+  ciGap?: CiGap;
   outcome: Outcome;
   /** The suspected commit (see outcome for whether it is proven). */
   suspectSha?: string;
@@ -225,3 +227,11 @@ export type InvestigationEvent =
   | { type: 'report'; report: Report };
 
 export type Emit = (e: InvestigationEvent) => void;
+
+export interface Allowance { kind: 'tolerance' | 'stub'; file: string; line: number; code: string; note: string }
+export interface CiGap {
+  suite?: { passed: boolean; tests: number | null };
+  closest?: { path: string; imports: string[] };
+  allowances: Allowance[];
+  summary: string;
+}

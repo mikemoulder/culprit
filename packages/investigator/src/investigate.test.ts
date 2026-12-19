@@ -246,6 +246,7 @@ test('a live run titles every card by its check, keeps the model wording as prop
   assert.equal(input.status, 'supported');
   for (const h of report.hypotheses) if (h.status === 'confirmed') assert.equal(h.kind, 'code_change');
   assert.equal(report.hypotheses.find((h) => h.status === 'confirmed')!.suspectSha, c.bug);
+  assert.match(report.ciGap!.summary, /The existing suite passed on the failing deploy/);
 });
 
 test('a regression that shipped one deploy earlier is still found and proven', async () => {
