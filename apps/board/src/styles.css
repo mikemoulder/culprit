@@ -322,6 +322,20 @@ svg { flex: none; }
 .row-when { grid-area: when; font-size: var(--fs-label); color: var(--ink-3); white-space: nowrap; text-align: right; }
 .row-alert { grid-area: alert; font-size: var(--fs-small); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* ── motion: only on a case that was running when opened (DESIGN.md section 7) ── */
+/* a rail node resolves: its dot is re-keyed by state, so it enters once */
+.is-live .rail-node.pass .rail-dot, .is-live .rail-node.fail .rail-dot { animation: settle 280ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.is-live .rail-node.fail .rail-dot { animation-duration: 360ms; }
+/* a cause changes status: the row is re-keyed by status, so it enters where it now belongs */
+.is-live .hyp { animation: enter 260ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.is-live .hyp-mark { animation: settle 260ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+/* the verdict arrives: the guilty commit first, then the fix 120 ms later, so the eye lands in that order */
+.is-live .verdict.arrive { animation: enter 320ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.is-live .verdict.arrive .verdict-title .sha { animation: settle 320ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.is-live .diff { animation: enter 320ms cubic-bezier(0.2, 0.7, 0.2, 1) 120ms backwards; }
+@keyframes enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes settle { from { opacity: 0.4; transform: scale(0.86); } to { opacity: 1; transform: none; } }
+
 .spin { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
