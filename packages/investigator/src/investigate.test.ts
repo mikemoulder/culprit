@@ -88,10 +88,10 @@ const hypotheses = (bug: string, deploy: string) => JSON.stringify({ hypotheses:
 ] });
 const fix = (files: Record<string, string>) => `Guard null codes.\n${Object.entries(files).map(([p, c]) => `FILE: ${p}\n\`\`\`js\n${c}\`\`\``).join('\n')}\n`;
 
-async function run(c: ReturnType<typeof makeRepo>, replies: Record<string, Reply>, extra: Partial<InvestigateOptions> = {}) {
+async function run(c: ReturnType<typeof makeRepo>, replies: Record<string, Reply>, extra: Partial<InvestigateOptions> = {}, onEvent?: (e: InvestigationEvent) => void) {
   const events: InvestigationEvent[] = [];
   const llm = fakeLlm({ 'propose hypotheses': hypotheses(c.bug, c.deploy), 'write repro test': REPRO, 'write root cause summary': 'Summary from the model.', ...replies });
-  const report = await investigate(c.alert, (e) => events.push(e), { llm, workDir: join(c.dir, 'work'), keepSandboxes: false, ...extra });
+  const report = await investigate(c.alert, (e) => { onEvent?.(e); events.push(e); }, { llm, workDir: join(c.dir, 'work'), keepSandboxes: false, ...extra });
   return { report, events, llm };
 }
 
@@ -224,5 +224,37 @@ test('only the winning lane becomes proof, even when both lanes finish together'
   const { report } = await run(c, { 'write repro test': (_k, o) => (o.purpose.includes('hedge') ? other : REPRO), 'write fix': fix({ 'src/discounts.js': FIXED }) }, { hedgeMs: 0 });
   const names = new Set(report.proofRuns!.filter((r) => !r.passed && !r.patched).flatMap((r) => [...r.output.matchAll(/not ok \d+ - (.*)/g)].map((m) => m[1])));
   assert.equal(names.size, 1, [...names].join(' | '));
+});
+
+test('model outage while writing the fix is reported as an outage, not as failed candidates', async () => {
+  const c = makeRepo({ rename: false });
+  const { report } = await run(c, { 'write fix': () => { throw new Error('503 overloaded'); } });
+  assert.equal(report.outcome.status, 'cause_confirmed');
+  const why = report.outcome.reasons.at(-1)!;
+  assert.match(why, /model was unavailable while writing a fix.*503 overloaded/i);
+  assert.match(why, /no candidate fix was tested/i);
+  assert.doesNotMatch(why, /in 3 attempts/);
+});
+
+test('a model error in one repro attempt does not read as an outage when later attempts ran and were invalid', async () => {
+  const c = makeRepo({ rename: false });
+  const broken = "```js\nimport test from 'node:test';\ntest('x', () => { this is not js });\n```";
+  const { report } = await run(c, { 'write repro test': (k) => { if (k === 1) throw new Error('timeout'); return broken; } });
+  assert.equal(report.outcome.status, 'correlated');
+  assert.match(report.outcome.reasons[0], /no valid reproducing test/i);
+  assert.match(report.outcome.reasons[0], /tested/);
+  assert.doesNotMatch(report.outcome.reasons[0], /^The model was unavailable/);
+});
+
+test('a crash after the cause is proven keeps the proven outcome, timeline and hypotheses', async () => {
+  const c = makeRepo({ rename: false });
+  const { report } = await run(c, { 'write fix': fix({ 'src/discounts.js': FIXED }) }, {}, (e) => {
+    if (e.type === 'artifact' && e.name === 'fix_diff') throw new Error('disk full');
+  });
+  assert.equal(report.outcome.status, 'verified_fix');
+  assert.equal(report.outcome.confirmedSha, c.bug);
+  assert.ok(report.timeline.length > 0 && report.hypotheses.length > 0);
+  assert.match(report.outcome.reasons.at(-1)!, /stopped.*disk full/);
+  assert.ok(report.fix && report.reproTest);
 });
 });

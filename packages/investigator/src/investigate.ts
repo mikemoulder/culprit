@@ -46,12 +46,18 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     sandbox.runTestFile(sandbox.checkout(sha, role), test.path, { label, sha, role, content: test.code }).then(record);
   const hedgeFor = (k: keyof typeof HEDGE_MS) => opts.hedgeMs ?? HEDGE_MS[k];
   let ctx: Context | undefined;
-  /** Every alert ends in a report. When the investigation cannot continue, the report says why. */
-  const bail = (reason: string, partial: { timeline?: TimelineItem[]; hypotheses?: Hypothesis[] } = {}): Report => {
-    const outcome: Outcome = { status: 'inconclusive', deploySha: ctx?.badDeploy.sha ?? '', causeConfidence: 'low', fixReadiness: 'not_attempted', headline: 'No cause confirmed.', reasons: [reason] };
+  // What has been established so far. A late failure keeps all of it.
+  let timeline: TimelineItem[] = [], hypotheses: Hypothesis[] = [];
+  let outcome: Outcome | undefined, suspect: Commit | undefined, repro: Report['reproTest'], fix: Report['fix'], parentSha: string | undefined;
+  /** Every alert ends in a report. When the investigation cannot continue, the report keeps what was established and says why it stopped. */
+  const bail = (reason: string): Report => {
+    const kept: Outcome = outcome
+      ? { ...outcome, reasons: [...outcome.reasons, reason] }
+      : { status: 'inconclusive', deploySha: ctx?.badDeploy.sha ?? '', suspectedSha: suspect?.sha, causeConfidence: 'low', fixReadiness: 'not_attempted', headline: 'No cause confirmed.', reasons: [reason] };
     const report: Report = {
-      alertId: alert.id, rootCause: `${alert.title}: no cause confirmed. ${reason}`, rootCauseDeterministic: true, outcome,
-      service: alert.service, deploySha: ctx?.badDeploy.sha, proofRuns, hypotheses: partial.hypotheses ?? [], timeline: partial.timeline ?? [],
+      alertId: alert.id, rootCause: outcome ? `${outcome.headline} ${reason}` : `${alert.title}: no cause confirmed. ${reason}`, rootCauseDeterministic: true, outcome: kept,
+      suspectSha: suspect?.sha, suspectSubject: suspect?.subject, suspectAuthor: suspect?.author.replace(/ <.*>/, ''), parentSha,
+      service: alert.service, deploySha: ctx?.badDeploy.sha, reproTest: repro, fix, proofRuns, hypotheses, timeline,
       llmCalls: llm.calls, durationMs: Math.round(performance.now() - started),
     };
     emit({ type: 'report', report });
@@ -86,13 +92,13 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     const production = { name: sig.name, code: sig.code, message: sig.message, stackFiles: sig.stackFiles };
 
     // 2. Timeline ----------------------------------------------------------------
-    const timeline = await step('timeline', () => buildTimeline(alert, c), (t) => `${t.length} events`);
+    timeline = await step('timeline', () => buildTimeline(alert, c), (t) => `${t.length} events`);
     emit({ type: 'timeline', items: timeline });
 
     // 3. Hypotheses: proposed by the model, checked against the evidence ---------
     const proposed = await step('hypotheses', () => proposeHypotheses(llm, alert, c, sig, hedgeFor('hypotheses')),
       (h) => (h.modelError ? `model unavailable (${h.modelError}); ${h.items.length} hypotheses from the deploy and baseline checks` : `${h.items.length} hypotheses`));
-    const hypotheses = proposed.items;
+    hypotheses = proposed.items;
     emit({ type: 'hypotheses', items: hypotheses });
     await step('check', async () => {
       await Promise.all(hypotheses.map(async (h) => {
@@ -112,8 +118,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     const merges = hasMerges(repo, c.lastGood?.sha, c.badDeploy.sha);
     const maxRepro = opts.maxReproAttempts ?? 3;
 
-    let suspect: Commit | undefined = suspectCommits[0];
-    let repro: Report['reproTest'];
+    suspect = suspectCommits[0];
     let reproNote: string | undefined;
     let bisectNote: string | undefined;
     if (suspectCommits.length === 1) {
@@ -170,18 +175,17 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     }
 
     // 6. The proof gate decides; nothing below may claim more than it allows. ------
-    const parentSha = suspect ? parentOf(repo, suspect.sha) ?? undefined : undefined;
+    parentSha = suspect ? parentOf(repo, suspect.sha) ?? undefined : undefined;
     const pathFiles = sig.stackFiles;
     const observed = {
       deploySha: c.badDeploy.sha, suspectedSha: suspect?.sha, parentSha, order: c.candidates.map((c) => c.sha), merges,
       production, pathFiles, repro, reproNote, bisectNote, runs: proofRuns, fixAttempted: false,
     };
-    let outcome = decideOutcome(observed);
+    outcome = decideOutcome(observed);
     if (repro) emit({ type: 'artifact', name: 'repro_test', content: repro.code });
     applyOutcome(hypotheses, outcome, c, proofRuns, repro, emit);
 
     // 7. Fix: only for a confirmed cause; verified again on a clean checkout ---------
-    let fix: Report['fix'];
     if (outcome.status === 'cause_confirmed' && suspect && repro) {
       const guilty = suspect, test = repro;
       emit({ type: 'step', step: 'fix', status: 'running' });
@@ -201,14 +205,15 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
 
     // 8. Report: the facts first; the model only phrases them ---------------------
     let deterministic = false;
+    const final = outcome;
     const rootCause = await step('report', async () => {
       try {
-        const text = await summarize(llm, alert, sig, outcome, suspect, fix, hypotheses);
+        const text = await summarize(llm, alert, sig, final, suspect, fix, hypotheses);
         if (text.trim()) return text;
         throw new Error('empty summary');
       } catch {
         deterministic = true;
-        return factualSummary(alert, sig, outcome, suspect, fix);
+        return factualSummary(alert, sig, final, suspect, fix);
       }
     }, () => (deterministic ? 'model unavailable: summary written from the recorded facts' : 'report ready'));
     const report: Report = {
@@ -234,7 +239,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     return report;
   } catch (err) {
     console.error(`[${alert.id}] investigation stopped:`, err);
-    return bail(`The investigation stopped: ${(err as Error).message.split('\n')[0]}`);
+    return bail(`The investigation stopped after this point: ${(err as Error).message.split('\n')[0]}`);
   } finally {
     if (!opts.keepSandboxes) sandbox.cleanup();
   }
@@ -465,7 +470,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
   const diffs = t.commits.map((c) => `Commit ${c.shortSha}: ${c.subject}\n${c.body}\n${c.diff.slice(0, budget)}`).join('\n\n');
 
   let feedback = '';
-  let modelError: string | undefined;
+  let modelError: string | undefined, modelFailures = 0, tested = 0;
   for (let round = 1; round <= maxAttempts; round++) {
     const prompt = buildPrompt(feedback);
     const result = await hedged(async (signal, lane) => {
@@ -476,7 +481,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
         temperature: lane === 1 ? 0.2 : 0.5,
         system: 'You write minimal, deterministic regression tests that reproduce production failures. You test observable behavior through the real code path, never by re-implementing the code under test.',
         user: prompt,
-      });
+      }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw err; });
       if (signal.aborted) return null;
       const code = extractCode(reply);
       if (!code) { feedback = '\nYour previous reply had no ```js code block.'; return null; }
@@ -485,6 +490,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
         sandbox.runTestFile(sandbox.checkout(t.good, `good${lane}`), path, { label: t.goodLabel, sha: t.good, content: code }),
       ]);
       if (signal.aborted) return null;
+      tested++;
       // Attempts are shown but carry no role: only the accepted pair counts as proof.
       emit({ type: 'test_run', run: onBad });
       emit({ type: 'test_run', run: onGood });
@@ -495,7 +501,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
       const rel = failureRelevance(onBad, production, { path, code }, pathFiles);
       if (!rel.kind) { feedback = `\nYour previous test failed on ${bad7}, but not because of the production defect: ${rel.detail}. It must fail with the production error, or with an assertion in a test that calls code on the failing stack (${pathFiles.join(', ')}).`; return null; }
       return { path, code, onBad, onGood };
-    }, hedgeMs).catch((err: Error) => { modelError = err.message.split('\n')[0].slice(0, 160); return null; });
+    }, hedgeMs).catch(() => null);
     if (result) {
       // Roles are given only after a winner is chosen: a second lane can never add its own runs to the proof.
       record({ ...result.onBad, role: t.badRole });
@@ -503,7 +509,8 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
       return { test: { path: result.path, code: result.code }, note: '' };
     }
   }
-  return { note: modelError ? `The model was unavailable while writing the repro test (${modelError}), so the suspect is not proven.` : `No valid reproducing test after ${maxAttempts} attempts.` };
+  if (!tested && modelError) return { note: `The model was unavailable while writing the repro test (${modelError}); no candidate test ran, so the suspect is not proven.` };
+  return { note: `No valid reproducing test: ${tested} candidate ${tested === 1 ? 'test was' : 'tests were'} tested and none failed on the suspect and passed on its parent for the production reason${modelFailures ? `; the model also failed ${modelFailures} time${modelFailures === 1 ? '' : 's'} (${modelError})` : ''}.` };
 
   function buildPrompt(fb: string) {
     return `Production error (${sig.count}x since deploy):
@@ -550,6 +557,7 @@ async function proposeFix(llm: LlmClient, sandbox: Sandbox, repo: string, headSh
   const baseline = sandbox.runSuite(sandbox.checkout(headSha, 'baseline'), { label: 'full suite on failing deploy (baseline)', sha: headSha, role: 'baseline_suite' }).then(record);
   const current = sourceContext(repo, headSha, allow);
   let feedback = '';
+  let modelError: string | undefined, modelFailures = 0, ran = 0, rejected = 0;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const prompt = `Production error: ${sig.name}${sig.code ? ` [${sig.code}]` : ''}: ${sig.message}
 
@@ -577,11 +585,12 @@ FILE: path/to/file
         temperature: lane === 1 ? 0.2 : 0.5,
         system: 'You are fixing a production regression. Make the smallest correct change. Keep the intent of the original commit unless it is fundamentally wrong. Do not touch tests.',
         user: prompt,
-      });
+      }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw err; });
       if (signal.aborted) return null;
       const files = parseFiles(reply);
       const check = checkFixPaths(Object.keys(files), allow, (p) => tracked.has(p));
       if (check.rejected.length) {
+        rejected++;
         feedback = `\nYour previous fix was rejected without running it, because it changed ${check.rejected.map((r) => `${r.path} (${r.why})`).join('; ')}. Change only: ${allow.join(', ')}.`;
         return null;
       }
@@ -594,6 +603,7 @@ FILE: path/to/file
         sandbox.runSuite(dir, { label: 'full suite with candidate fix', sha: headSha, patched: true }),
       ]);
       if (signal.aborted) return null;
+      ran++;
       emit({ type: 'test_run', run: reproRun });
       emit({ type: 'test_run', run: suiteRun });
       if (reproRun.passed && suiteRun.passed) {
@@ -624,7 +634,10 @@ FILE: path/to/file
     return { fix: { ...result, treeHash }, note: '' };
   }
   await baseline;
-  return { note: `No candidate fix passed the repro test and the full suite in ${maxAttempts} attempts.` };
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  if (!ran && !rejected && modelError) return { note: `The model was unavailable while writing a fix (${modelError}); no candidate fix was tested.` };
+  if (!ran) return { note: `No candidate fix was tested: ${plural(rejected, 'candidate')} changed files a fix may not touch${modelFailures ? `, and the model failed ${plural(modelFailures, 'time')} (${modelError})` : ''}.` };
+  return { note: `${plural(ran, 'candidate fix')} ran and none passed both the repro test and the full suite${rejected ? `; ${rejected} more ${rejected === 1 ? 'was' : 'were'} rejected before running` : ''}${modelFailures ? `; the model failed ${plural(modelFailures, 'time')} (${modelError})` : ''}.` };
 }
 
 const s7 = (sha?: string) => sha?.slice(0, 7) ?? '';
