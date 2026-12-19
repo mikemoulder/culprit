@@ -332,4 +332,15 @@ a.btn.primary { color: var(--on-bright); }
 .hyp-proposals { font-size: var(--fs-small); color: var(--ink-3); margin-top: 3px; line-height: 1.4; text-wrap: pretty; }
 .hyp.eliminated .hyp-proposals { text-decoration: none; }
 .verdict-next ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: var(--fs-small); line-height: 1.5; }
-.verdict-next code { font-family: var(--mono, ui-monospace, monospace); font-size: 0.95em; color: var(--ink); }
+.verdict-next code { font-family: var(--mono); font-size: 0.95em; color: var(--ink); }
+button.strip-title { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+button.strip-title:hover, button.strip-title:focus-visible { color: var(--ink); text-decoration-color: var(--ink-3); }
+
+.activity { position: fixed; left: var(--s6); right: var(--s6); bottom: 52px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 10px; padding: var(--s4); z-index: 20; color: var(--ink-2); box-shadow: 0 12px 40px rgba(0,0,0,.5); max-height: 60vh; overflow: auto; }
+.activity-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--s3); }
+.activity-head h3 { margin: 0; font-size: var(--fs-ui); color: var(--ink); font-weight: 500; }
+.activity table { width: 100%; border-collapse: collapse; font-size: var(--fs-small); }
+.activity th, .activity td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; font-weight: 400; }
+.activity th { color: var(--ink-3); }
+.activity tr.total td { color: var(--ink); border-bottom: 0; }
+.activity-note { margin: var(--s3) 0 0; color: var(--ink-3); font-size: var(--fs-small); line-height: 1.5; max-width: 80ch; }

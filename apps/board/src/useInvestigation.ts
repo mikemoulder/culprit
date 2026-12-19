@@ -17,6 +17,8 @@ export type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 export interface BoardState {
   meta?: Summary;
   steps: Record<string, { status: StepStatus; detail?: string }>;
+  /** When each step started and ended, in ms since the investigation started. */
+  stepTimes: Record<string, { start?: number; end?: number }>;
   signatures: ErrorSignature[];
   timeline: TimelineItem[];
   hypotheses: Hypothesis[];
@@ -33,7 +35,7 @@ export interface BoardState {
 type Stamped = InvestigationEvent & { at: number };
 type Action = { type: 'reset' } | { type: 'meta'; meta: Summary } | { type: 'event'; e: Stamped } | { type: 'end'; status: string; error?: string };
 
-const initial: BoardState = { steps: {}, signatures: [], timeline: [], hypotheses: [], runs: [], calls: [], lastAt: 0 };
+const initial: BoardState = { steps: {}, stepTimes: {}, signatures: [], timeline: [], hypotheses: [], runs: [], calls: [], lastAt: 0 };
 
 function reduce(s: BoardState, a: Action): BoardState {
   if (a.type === 'reset') return initial;
@@ -42,7 +44,11 @@ function reduce(s: BoardState, a: Action): BoardState {
   const e = a.e;
   const next = { ...s, lastAt: Math.max(s.lastAt, e.at) };
   switch (e.type) {
-    case 'step': return { ...next, steps: { ...s.steps, [e.step]: { status: e.status, detail: e.detail } } };
+    case 'step': {
+      const t = s.stepTimes[e.step] ?? {};
+      const stepTimes = { ...s.stepTimes, [e.step]: e.status === 'running' ? { start: e.at } : { start: t.start ?? e.at, end: e.at } };
+      return { ...next, steps: { ...s.steps, [e.step]: { status: e.status, detail: e.detail } }, stepTimes };
+    }
     case 'signatures': return { ...next, signatures: e.items };
     case 'timeline': return { ...next, timeline: e.items };
     case 'hypotheses': return { ...next, hypotheses: e.items };
