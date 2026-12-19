@@ -1,9 +1,7 @@
-import { ScanSearch, Play, TriangleAlert, LoaderCircle, Check, X, ArrowRight, GitPullRequestArrow, GitCommitHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { portrait } from '../people';
 import { OUTCOME_LABEL, type Summary } from '../types';
-
-const ICON = { size: 14, strokeWidth: 1.5 } as const;
+import { Icon, stateLook } from './icons';
 
 // Demo incidents. Four are a realistic bad commit that passes the shop's CI and breaks production; in the
 // fifth no commit is guilty, and the right answer is to say so.
@@ -25,7 +23,7 @@ function LatestCase({ c, onOpen }: { c: Summary; onOpen: () => void }) {
     <article className="case">
       <p className="case-alert">{c.alert.title}</p>
       <div className="case-who">
-        {face ? <img src={face} alt="" /> : <span className="case-noface"><GitCommitHorizontal size={18} strokeWidth={1.5} /></span>}
+        {face ? <img src={face} alt="" /> : <span className="case-noface"><Icon m="commit" size="m" /></span>}
         <div>
           <h2><span className="sha">{c.outcome?.confirmed}</span>{c.suspectSubject}</h2>
           <p>{c.suspectAuthor ? `${c.suspectAuthor}'s commit. ` : ''}Found and fixed in {secs(c.durationMs)}, cause confidence {c.outcome?.causeConfidence}.</p>
@@ -33,12 +31,12 @@ function LatestCase({ c, onOpen }: { c: Summary; onOpen: () => void }) {
       </div>
       <ol className="case-proof" aria-label="Recorded test runs">
         {(c.proof ?? []).map((p, i) => (
-          <li key={i} className={p.passed ? '' : 'fail'}>{p.passed ? <Check size={14} strokeWidth={2} /> : <X size={14} strokeWidth={2} />}<span>{p.label}: {p.passed ? 'passes' : 'fails'}</span><span className="mono">{p.sha}</span></li>
+          <li key={i} className={p.passed ? 'pass' : 'fail'}><Icon m={p.passed ? 'passed' : 'failed'} /><span>{p.label}: <b>{p.passed ? 'passes' : 'fails'}</b></span><span className="mono">{p.sha}</span></li>
         ))}
       </ol>
       <div className="case-actions">
-        <button className="btn" onClick={onOpen}>Open the case <ArrowRight {...ICON} /></button>
-        {c.pr && <a className="btn" href={c.pr.url} target="_blank" rel="noreferrer"><GitPullRequestArrow {...ICON} /> Fix PR #{c.pr.number}</a>}
+        <button className="btn" onClick={onOpen}>Open the case</button>
+        {c.pr && <a className="btn" href={c.pr.url} target="_blank" rel="noreferrer"><Icon m="pr" /> Fix PR #{c.pr.number}</a>}
       </div>
     </article>
   );
@@ -67,10 +65,10 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
   return (
     <div className="lobby">
       <header className="topbar">
-        <div className="wordmark"><ScanSearch size={18} strokeWidth={1.6} /> Culprit</div>
+        <div className="wordmark"><Icon m="brand" size="m" /> Culprit</div>
         <div className="crumbs"><span>/</span><b>ember-goods</b><span>/</span><b>production</b></div>
         <div className="spacer" />
-        {error ? <span className="banner"><TriangleAlert {...ICON} /> {error}</span> : <span className="live"><span className="dot" /> Watching for alerts</span>}
+        {error ? <span className="banner tone-human" role="status"><Icon m="offline" /> {error}</span> : <span className="live"><span className="dot" /> Watching for alerts</span>}
       </header>
       <div className="lobby-body">
         <section className="lobby-act" aria-labelledby="lobby-title">
@@ -89,7 +87,7 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
           </fieldset>
           <div className="lobby-go">
             <button className="btn lg primary" onClick={simulate} disabled={busy}>
-              {busy ? <><LoaderCircle {...ICON} className="spin" /> Waiting for the alert</> : <><Play {...ICON} /> Break production</>}
+              {busy ? <><Icon m="running" /> Waiting for the alert</> : <><Icon m="start" /> Break production</>}
             </button>
             <span className="lobby-hint">Deploys a bad commit to a real local shop and sends it traffic.</span>
           </div>
@@ -99,7 +97,7 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
         <section className="lobby-cases" aria-label="Cases">
           {running && (
             <a className="case-running" href={`#/i/${running.id}`} onClick={(e) => { e.preventDefault(); onOpen(running.id); }}>
-              <span className="dot pulse" /> Investigating now: {running.alert.title} <ArrowRight {...ICON} />
+              <Icon m="running" className="tone-run" /> <span><b>Investigating now</b> {running.alert.title}</span>
             </a>
           )}
           {latest ? <LatestCase c={latest} onOpen={() => onOpen(latest.id)} /> : (
@@ -109,19 +107,24 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
             <div className="earlier">
               <h3>Earlier cases</h3>
               <ul>
-                {earlier.map((i) => (
-                  <li key={i.id}>
-                    <a href={`#/i/${i.id}`} onClick={(e) => { e.preventDefault(); onOpen(i.id); }}>
-                      <span className="t">
-                        {i.status === 'running' ? 'Investigating' : i.status === 'failed' || !i.outcome ? 'Stopped'
-                          : <>{OUTCOME_LABEL[i.outcome.status]}: {i.outcome.confirmed ?? i.outcome.suspected ? <><span className="sha">{i.outcome.confirmed ?? i.outcome.suspected}</span>{i.suspectSubject}</> : 'no suspect'}</>}
-                      </span>
-                      <span className="m">{when(i.startedAt)}</span>
-                      <span className="m sub">{i.alert.title}</span>
-                      <span className="m">{secs(i.durationMs)}</span>
-                    </a>
-                  </li>
-                ))}
+                {earlier.map((i) => {
+                  const st = i.status === 'running' ? 'running' : i.status === 'failed' || !i.outcome ? 'stopped' : i.outcome.status;
+                  const look = stateLook(st);
+                  const label = st === 'running' ? 'Investigating' : st === 'stopped' ? 'Stopped' : OUTCOME_LABEL[i.outcome!.status];
+                  const sha = i.outcome?.confirmed ?? i.outcome?.suspected;
+                  return (
+                    <li key={i.id}>
+                      <a href={`#/i/${i.id}`} onClick={(e) => { e.preventDefault(); onOpen(i.id); }}>
+                        <span className={`row-state tone-${look.tone}`}><Icon m={look.icon} />{label}</span>
+                        <span className="row-what">
+                          {sha ? <><span className="sha">{sha}</span>{i.suspectSubject}</> : i.outcome?.leading ? <>Leading explanation: {i.outcome.leading.title.charAt(0).toLowerCase() + i.outcome.leading.title.slice(1)}</> : i.alert.title}
+                        </span>
+                        <span className="row-when mono">{when(i.startedAt)}{i.durationMs ? ` · ${secs(i.durationMs)}` : ''}</span>
+                        <span className="row-alert">{i.alert.title}</span>
+                      </a>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
