@@ -39,7 +39,26 @@ which the evidence then ruled out.
 - Suite command from the alert: `tape 'test/*.js'`.
 - Models: Fireworks `model: "auto"`, which served `deepseek-v4p1-flash-1214-ultrafast` and `glm-5p3`.
 
-## Result (run 4, `results/object-inspect-run4.json`)
+## Result on the final code (run 5, commit `e3e591c`, `results/object-inspect-run5-e3e591c.json`)
+
+Rerun on 2026-12-19 after Brief 3's changes to claims, evidence range and the bundle, from a fresh
+workspace (a new clone and the same test dependencies, installed with scripts disabled).
+
+`verified_fix` in 17.9 s. **Confirmed `431bab2`**, which is correct.
+
+- Repro test fails with `ReferenceError` on `431bab2` and on the deploy `f354848`, and passes on the
+  parent `383fa5e`, each repeated in fresh checkouts. 11 test runs, all `isolation: bwrap`.
+- Fix verified on a clean checkout: the repro test and 200 tests pass (199 before the patch).
+- Cards: the culprit confirmed; the other 8 commits in range, request volume, a failing dependency
+  and config files eliminated. "A dependency manifest or lockfile changed" is *supported*, because
+  `package.json` did change in the range (dev dependencies), and the input card is *unknown*,
+  because the staged logs carry no request inputs.
+- Why CI missed it: the suite passed on the broken release (199 tests); the closest test,
+  `test/bigint.js`, imports `index.js` but does not exercise the failing case.
+- Models: all four calls were served by `deepseek-v4p1-flash-1214-ultrafast` this time (run 4 also
+  saw `glm-5p3`), which is why model claims must come from the run being shown.
+
+## Result (run 4, `results/object-inspect-run4.json`, before Brief 3)
 
 `verified_fix` in 16.8 s. **Confirmed `431bab2`**, which is correct.
 
@@ -77,4 +96,4 @@ cd $W && npm init -y >/dev/null && npm install --ignore-scripts tape@^5.7.1 has-
 cd - && npx tsx scripts/outside/object-inspect.mts $W
 ```
 
-One recorded success is not a reliability figure, and model output varies between runs.
+Two recorded successes (runs 4 and 5) are not a reliability figure, and model output varies between runs.

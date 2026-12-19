@@ -1,0 +1,727 @@
+{
+  "alert": {
+    "id": "outside_object_inspect_mxug48rm",
+    "ts": "2023-10-15T03:54:25.000Z",
+    "service": "edge-orders",
+    "env": "production",
+    "severity": "high",
+    "title": "Edge function errors after dependency upgrade",
+    "release": "f354848",
+    "signal": {
+      "route": "POST /api/orders/:id",
+      "errorRate": 1,
+      "window": "10m",
+      "threshold": 0.05
+    },
+    "repo": "/var/tmp/culprit-claude/outside/ws5/repo",
+    "logFile": "/var/tmp/culprit-claude/outside/ws5/logs.jsonl",
+    "deploysFile": "/var/tmp/culprit-claude/outside/ws5/deploys.jsonl",
+    "testCommand": [
+      "/var/tmp/culprit-claude/outside/ws5/node_modules/.bin/tape",
+      "test/*.js"
+    ]
+  },
+  "report": {
+    "alertId": "outside_object_inspect_mxug48rm",
+    "rootCause": "The confirmed cause is commit 431bab2 by Jordan Harband, which added a bare global reference in index.js; when the global alias is absent, that reference throws ReferenceError: global is not defined. The repro test passes on parent 383fa5e and fails on 431bab2 and deploy f354848 with the production error, while the exported patch passes the repro and the full suite with 200 tests. The verified fix replaces the bare global reference with a guarded comparison against globalThis and preserves the existing window check.",
+    "outcome": {
+      "deploySha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+      "suspectedSha": "431bab21a490ee51d35395966a504501e8c685da",
+      "parentSha": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+      "fixReadiness": "verified",
+      "status": "verified_fix",
+      "confirmedSha": "431bab21a490ee51d35395966a504501e8c685da",
+      "causeConfidence": "high",
+      "headline": "431bab2 caused it. A fix passes the repro test and the full suite on a clean checkout.",
+      "reasons": [
+        "The repro test passes on the parent 383fa5e.",
+        "It fails on 431bab2: \"inspect does not throw ReferenceError when global is undefined\" fails with ReferenceError, the production error.",
+        "It fails the same way on the failing deploy f354848.",
+        "On a clean checkout of f354848 with the exported patch, the repro test passes and the suite passes 200 tests (199 before the patch, all still passing)."
+      ],
+      "proof": {
+        "parent": {
+          "label": "repro on parent",
+          "sha": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+          "passed": true,
+          "role": "parent"
+        },
+        "suspect": {
+          "label": "repro on suspect",
+          "sha": "431bab21a490ee51d35395966a504501e8c685da",
+          "passed": false,
+          "role": "suspect"
+        },
+        "deploy": {
+          "label": "repro on failing deploy",
+          "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+          "passed": false,
+          "role": "deploy"
+        },
+        "relevance": "same_error",
+        "relevanceDetail": "\"inspect does not throw ReferenceError when global is undefined\" fails with ReferenceError, the production error"
+      },
+      "fixCheck": {
+        "repro": {
+          "label": "repro with fix",
+          "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+          "passed": true,
+          "role": "clean_repro"
+        },
+        "suite": {
+          "label": "full suite with fix",
+          "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+          "passed": true,
+          "role": "clean_suite"
+        },
+        "baseline": {
+          "label": "full suite on failing deploy (baseline)",
+          "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+          "passed": true,
+          "role": "baseline_suite"
+        },
+        "baselineTests": 199,
+        "suiteTests": 200,
+        "treeHash": "7e514f2d762513ce13c3f374ea485f4d32172e7e"
+      }
+    },
+    "suspectSha": "431bab21a490ee51d35395966a504501e8c685da",
+    "suspectSubject": "[New] add special handling for the global object",
+    "suspectAuthor": "Jordan Harband",
+    "parentSha": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+    "service": "edge-orders",
+    "deploySha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+    "reproTest": {
+      "path": "test/culprit-repro.test.js",
+      "code": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport inspect from '../index.js';\n\ntest('inspect does not throw ReferenceError when global is undefined', () => {\n    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'global');\n    assert.ok(descriptor, 'expected Node global alias to exist');\n\n    assert.equal(delete globalThis.global, true, 'must be able to simulate missing global');\n    try {\n        assert.doesNotThrow(\n            () => inspect([globalThis]),\n            'inspect must not reference an undeclared global binding'\n        );\n    } finally {\n        Object.defineProperty(globalThis, 'global', descriptor);\n    }\n});\n"
+    },
+    "fix": {
+      "diff": "diff --git a/index.js b/index.js\nindex 7ab73c9..58a4a0d 100644\n--- a/index.js\n+++ b/index.js\n@@ -239,7 +239,7 @@ module.exports = function inspect_(obj, options, depth, seen) {\n     if (isString(obj)) {\n         return markBoxed(inspect(String(obj)));\n     }\n-    if (obj === global) {\n+    if (typeof globalThis !== 'undefined' && obj === globalThis) {\n         /* eslint-env browser */\n         if (typeof window !== 'undefined') {\n             return '{ [object Window] }';\n",
+      "summary": "The fix replaces the bare `global` reference with a guarded comparison against `globalThis`, which exists in Node and browsers and avoids a `ReferenceError` when the `global` alias is absent. The existing `window` check still preserves the browser output.",
+      "files": [
+        "index.js"
+      ],
+      "treeHash": "7e514f2d762513ce13c3f374ea485f4d32172e7e"
+    },
+    "ciGap": {
+      "suite": {
+        "passed": true,
+        "tests": 199
+      },
+      "closest": {
+        "path": "test/bigint.js",
+        "imports": [
+          "index.js"
+        ]
+      },
+      "allowances": [],
+      "summary": "The existing suite passed on the failing deploy (199 tests). Closest existing test: test/bigint.js, which imports index.js. Its code shows no tolerance or stub on the failing path; it does not exercise the failing case."
+    },
+    "proofRuns": [
+      {
+        "label": "repro on suspect",
+        "sha": "431bab21a490ee51d35395966a504501e8c685da",
+        "role": "suspect",
+        "passed": false,
+        "durationMs": 509,
+        "output": "TAP version 13\n# (node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/test/culprit-repro.test.js is not specified and it doesn't parse as CommonJS.\n# Reparsing as ES module because module syntax was detected. This incurs a performance overhead.\n# To eliminate this warning, add \"type\": \"module\" to /var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/package.json.\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: inspect does not throw ReferenceError when global is undefined\nnot ok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 7.323311\n  type: 'test'\n  location: '/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/test/culprit-repro.test.js:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Got unwanted exception: inspect must not reference an undeclared global binding\n    Actual message: \"global is not defined\"\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  actual:\n  error: 'global is not defined'\n  name: 'ReferenceError'\n  stack: |-\n    inspect_ (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/index.js:242:17)\n    inspect (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/index.js:157:16)\n    arrObjKeys (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/index.js:491:35)\n    inspect_ (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/index.js:182:18)\n    file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/test/culprit-repro.test.js:12:19\n    getActual (node:assert:609:5)\n    Function.doesNotThrow (node:assert:777:32)\n    TestContext.<anonymous> (file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/test/culprit-repro.test.js:11:16)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n  operator: 'doesNotThrow'\n  stack: |-\n    TestContext.<anonymous> (file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/bad1-431bab2/test/culprit-repro.test.js:11:16)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 319.83853\n",
+        "isolation": "bwrap",
+        "command": [
+          "node",
+          "--test",
+          "test/culprit-repro.test.js"
+        ],
+        "exitCode": 1
+      },
+      {
+        "label": "repro on parent",
+        "sha": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+        "role": "parent",
+        "passed": true,
+        "durationMs": 497,
+        "output": "TAP version 13\n# (node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/good1-383fa5e/test/culprit-repro.test.js is not specified and it doesn't parse as CommonJS.\n# Reparsing as ES module because module syntax was detected. This incurs a performance overhead.\n# To eliminate this warning, add \"type\": \"module\" to /var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/good1-383fa5e/package.json.\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: inspect does not throw ReferenceError when global is undefined\nok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 29.367442\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 307.420434\n",
+        "isolation": "bwrap",
+        "command": [
+          "node",
+          "--test",
+          "test/culprit-repro.test.js"
+        ],
+        "exitCode": 0
+      },
+      {
+        "label": "repro on parent (rerun)",
+        "sha": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+        "role": "parent",
+        "passed": true,
+        "durationMs": 703,
+        "output": "TAP version 13\n# (node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/parent-383fa5e/test/culprit-repro.test.js is not specified and it doesn't parse as CommonJS.\n# Reparsing as ES module because module syntax was detected. This incurs a performance overhead.\n# To eliminate this warning, add \"type\": \"module\" to /var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/parent-383fa5e/package.json.\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: inspect does not throw ReferenceError when global is undefined\nok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 50.715994\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 472.498406\n",
+        "isolation": "bwrap",
+        "command": [
+          "node",
+          "--test",
+          "test/culprit-repro.test.js"
+        ],
+        "exitCode": 0
+      },
+      {
+        "label": "repro on failing deploy",
+        "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+        "role": "deploy",
+        "passed": false,
+        "durationMs": 738,
+        "output": "TAP version 13\n# (node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/test/culprit-repro.test.js is not specified and it doesn't parse as CommonJS.\n# Reparsing as ES module because module syntax was detected. This incurs a performance overhead.\n# To eliminate this warning, add \"type\": \"module\" to /var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/package.json.\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: inspect does not throw ReferenceError when global is undefined\nnot ok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 10.204568\n  type: 'test'\n  location: '/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/test/culprit-repro.test.js:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Got unwanted exception: inspect must not reference an undeclared global binding\n    Actual message: \"global is not defined\"\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  actual:\n  error: 'global is not defined'\n  name: 'ReferenceError'\n  stack: |-\n    inspect_ (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/index.js:242:17)\n    inspect (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/index.js:157:16)\n    arrObjKeys (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/index.js:491:35)\n    inspect_ (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/index.js:182:18)\n    file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/test/culprit-repro.test.js:12:19\n    getActual (node:assert:609:5)\n    Function.doesNotThrow (node:assert:777:32)\n    TestContext.<anonymous> (file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/test/culprit-repro.test.js:11:16)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n  operator: 'doesNotThrow'\n  stack: |-\n    TestContext.<anonymous> (file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/deploy-f354848/test/culprit-repro.test.js:11:16)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 356.518925\n",
+        "isolation": "bwrap",
+        "command": [
+          "node",
+          "--test",
+          "test/culprit-repro.test.js"
+        ],
+        "exitCode": 1
+      },
+      {
+        "label": "repro on suspect (rerun)",
+        "sha": "431bab21a490ee51d35395966a504501e8c685da",
+        "role": "suspect",
+        "passed": false,
+        "durationMs": 828,
+        "output": "TAP version 13\n# (node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/test/culprit-repro.test.js is not specified and it doesn't parse as CommonJS.\n# Reparsing as ES module because module syntax was detected. This incurs a performance overhead.\n# To eliminate this warning, add \"type\": \"module\" to /var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/package.json.\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: inspect does not throw ReferenceError when global is undefined\nnot ok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 6.64159\n  type: 'test'\n  location: '/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/test/culprit-repro.test.js:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Got unwanted exception: inspect must not reference an undeclared global binding\n    Actual message: \"global is not defined\"\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  actual:\n  error: 'global is not defined'\n  name: 'ReferenceError'\n  stack: |-\n    inspect_ (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/index.js:242:17)\n    inspect (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/index.js:157:16)\n    arrObjKeys (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/index.js:491:35)\n    inspect_ (/var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/index.js:182:18)\n    file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/test/culprit-repro.test.js:12:19\n    getActual (node:assert:609:5)\n    Function.doesNotThrow (node:assert:777:32)\n    TestContext.<anonymous> (file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/test/culprit-repro.test.js:11:16)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n  operator: 'doesNotThrow'\n  stack: |-\n    TestContext.<anonymous> (file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/suspect-431bab2/test/culprit-repro.test.js:11:16)\n    Test.runInAsyncScope (node:async_hooks:214:14)\n    Test.run (node:internal/test_runner/test:1047:25)\n    Test.start (node:internal/test_runner/test:944:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 473.652657\n",
+        "isolation": "bwrap",
+        "command": [
+          "node",
+          "--test",
+          "test/culprit-repro.test.js"
+        ],
+        "exitCode": 1
+      },
+      {
+        "label": "full suite on failing deploy (baseline)",
+        "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+        "role": "baseline_suite",
+        "passed": true,
+        "durationMs": 618,
+        "output": "TAP version 13\n# bigint\n# primitives\nok 1 should be strictly equal\nok 2 should be strictly equal\nok 3 should be strictly equal\n# objects\nok 4 should be strictly equal\nok 5 should be strictly equal\nok 6 should be strictly equal\n# syntactic primitives\nok 7 should be strictly equal\nok 8 should be strictly equal\nok 9 should be strictly equal\n# toStringTag\nok 10 object lying about being a BigInt inspects as an object\n# numericSeparator\nok 11 0n, numericSeparator false\nok 12 0n, numericSeparator true\nok 13 1234n, numericSeparator false\nok 14 1234n, numericSeparator true\nok 15 1234n, numericSeparator false\nok 16 1234n, numericSeparator true\n# circular\nok 17 should be strictly equal\nok 18 should be strictly equal\n# deep\nok 19 should be strictly equal\nok 20 should be strictly equal\nok 21 should be strictly equal\nok 22 should be strictly equal\n# element\nok 23 should be deeply equivalent\nok 24 should be deeply equivalent\nok 25 should be deeply equivalent\n# element no attr\nok 26 should be deeply equivalent\n# element with contents\nok 27 should be deeply equivalent\n# element instance\nok 28 should be deeply equivalent\n# type error\nok 29 should be strictly equal\n# fakes\nok 30 faker masquerading as Array is not shown as one\nok 31 faker masquerading as Boolean is not shown as one\nok 32 faker masquerading as Date is not shown as one\nok 33 faker masquerading as Error is not shown as one\nok 34 faker masquerading as Number is not shown as one\nok 35 faker masquerading as RegExp is not shown as one\nok 36 faker masquerading as String is not shown as one\n# function\nok 37 should be strictly equal\n# function name\nok 38 should be strictly equal\n# anon function\nok 39 should be strictly equal\n# arrow function\nok 40 should be strictly equal\n# truly nameless function\nok 41 should be strictly equal\nok 42 named function with falsy `.name` does not hide its original name\nok 43 should be strictly equal\nok 44 named function with truthy `.name` hides its original name\nok 45 should be strictly equal\nok 46 anon function with falsy `.name` does not hide its anonymity\nok 47 should be strictly equal\nok 48 anon function with truthy `.name` hides its anonymity\n# global object\nok 49 should be strictly equal\n# when Object#hasOwnProperty is deleted\nok 50 should be strictly equal\n# holes\nok 51 should be strictly equal\n# bad indent options\nok 52 undefined is invalid\nok 53 true is invalid\nok 54 false is invalid\nok 55 -1 is invalid\nok 56 1.2 is invalid\nok 57 Infinity is invalid\nok 58 -Infinity is invalid\nok 59 NaN is invalid\n# simple object with indent\nok 60 two\nok 61 tabs\n# two deep object with indent\nok 62 two\nok 63 tabs\n# simple array with all single line elements\nok 64 two\nok 65 tabs\n# array with complex elements\nok 66 two\nok 67 tabs\n# values\nok 68 two\nok 69 tabs\n# Map\nok 70 Map keys are not indented (two)\nok 71 Map keys are not indented (tabs)\nok 72 Map keys are not indented (tabs + double quotes)\nok 73 empty Map should show as empty (two)\nok 74 empty Map should show as empty (tabs)\nok 75 Map containing a Map should work (two)\nok 76 Map containing a Map should work (tabs)\n# Set\nok 77 new Set([{ a: 1 }, [\"b\"]]) should show size and contents (two)\nok 78 new Set([{ a: 1 }, [\"b\"]]) should show size and contents (tabs)\nok 79 empty Set should show as empty (two)\nok 80 empty Set should show as empty (tabs)\nok 81 Set containing a Set should work (two)\nok 82 Set containing a Set should work (tabs)\n# inspect\nok 83 should be strictly equal\nok 84 should be strictly equal\nok 85 should be strictly equal\nok 86 should be strictly equal\nok 87 `customInspect` must be a boolean or the string \"symbol\"\n# inspect custom symbol\nok 88 should be strictly equal\nok 89 should be strictly equal\nok 90 should be strictly equal\nok 91 should be strictly equal\n# symbols\nok 92 object with symbols\nok 93 object with symbols in array\n# maxStringLength\nok 94 maxStringLength must be >= 0, or Infinity, not negative\nok 95 maxStringLength option limits output\nok 96 maxStringLength option accepts `null`\nok 97 maxStringLength option accepts ∞\n# inspect options\nok 98 custom symbols will use node's inspect\nok 99 a reduced depth will be passed to node's inspect\nok 100 deep objects will receive a reduced depth\nok 101 unlike nodejs inspect, customInspect will not be used once the depth is exceeded.\n# inspect URL\nok 102 url can be inspected\n# interpolate low bytes\nok 103 should be strictly equal\n# negative zero\nok 104 inspect(0) === \"0\"\nok 105 inspect(Object(0)) === \"Object(0)\"\nok 106 inspect(-0) === \"-0\"\nok 107 inspect(Object(-0)) === \"Object(-0)\"\n# numericSeparator\nok 108 undefined is not a boolean\nok 109 null is not a boolean\nok 110 '' is not a boolean\nok 111 'foo' is not a boolean\nok 112 'a💩c' is not a boolean\nok 113 Symbol(Symbol.iterator) is not a boolean\nok 114 Symbol() is not a boolean\nok 115 Symbol(foo) is not a boolean\nok 116 Symbol(undefined) is not a boolean\nok 117 Symbol(registered!) is not a boolean\nok 118 Symbol(IntlLegacyConstructedSymbol) is not a boolean\nok 119 0 is not a boolean\nok 120 -0 is not a boolean\nok 121 42 is not a boolean\nok 122 Infinity is not a boolean\nok 123 -Infinity is not a boolean\nok 124 -1.3 is not a boolean\nok 125 0.2 is not a boolean\nok 126 1.8 is not a boolean\nok 127 0.3333333333333333 is not a boolean\nok 128 42n is not a boolean\nok 129 0n is not a boolean\nok 130 {} is not a boolean\nok 131 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 132 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 133 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 134 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 135 1000\nok 136 1000, numericSeparator false\nok 137 1000, numericSeparator true\nok 138 -1000\nok 139 -1000, numericSeparator false\nok 140 -1000, numericSeparator true\nok 141 fractional numbers get separators\nok 142 fractional numbers get separators\nok 143 fractional numbers get separators\n# 3 digit numbers\nok 144 all 3 digit numbers passed\n# quoteStyle option\nok 145 false is not a valid value\nok 146 true is not a valid value\nok 147 \"\" is not a valid value\nok 148 {} is not a valid value\nok 149 [] is not a valid value\nok 150 42 is not a valid value\nok 151 NaN is not a valid value\nok 152 a function is not a valid value\n# Symbol.toStringTag\nok 153 object, no Symbol.toStringTag\nok 154 object with Symbol.toStringTag\n# null objects\nok 155 null object with Symbol.toStringTag\nok 156 null object with Symbol.toStringTag\n# instances\nok 157 instance, no toStringTag, Object.prototype.toString\nok 158 instance, no toStringTag\nok 159 instance, with toStringTag, Object.prototype.toString\nok 160 instance, with toStringTag\n# undef and null\nok 161 should be strictly equal\n# values\nok 162 should be strictly equal\n# arrays with properties\nok 163 should be strictly equal\n# has\nok 164 should be strictly equal\n# indexOf seen\nok 165 should be strictly equal\n# seen seen\nok 166 should be strictly equal\n# seen seen seen\nok 167 should be strictly equal\n# symbols\nok 168 Symbol(\"foo\") should be \"Symbol(foo)\"\nok 169 Object(Symbol(\"foo\")) should be \"Object(Symbol(foo))\"\n# toStringTag\nok 170 object lying about being a Symbol inspects as an object\n# Map\nok 171 new Map([[{ a: 1 }, [\"b\"]], [3, NaN]]) should show size and contents\nok 172 empty Map should show as empty\nok 173 Map containing a Map should work\n# WeakMap\nok 174 new WeakMap([[{ a: 1 }, [\"b\"]]]) should not show size or contents\nok 175 empty WeakMap should not show as empty\n# Set\nok 176 new Set([{ a: 1 }, [\"b\"]]) should show size and contents\nok 177 empty Set should show as empty\nok 178 Set containing a Set should work\n# WeakSet\nok 179 new WeakSet([{ a: 1 }]) should not show size or contents\nok 180 empty WeakSet should not show as empty\n# WeakRef\nok 181 new WeakRef({ a: 1 }) should not show contents\n# FinalizationRegistry\nok 182 new FinalizationRegistry(function () {}) should work normallys\n# Strings\nok 183 primitive string shows as such\nok 184 primitive string shows as such, single quoted\nok 185 primitive string shows as such, double quoted\nok 186 String object shows as such\nok 187 String object shows as such, single quoted\nok 188 String object shows as such, double quoted\n# Numbers\nok 189 primitive number shows as such\nok 190 Number object shows as such\n# Booleans\nok 191 primitive true shows as such\nok 192 Boolean object true shows as such\nok 193 primitive false shows as such\nok 194 Boolean false object shows as such\n# Date\nok 195 Date shows properly\nok 196 Invalid Date shows properly\n# RegExps\nok 197 regex shows properly\nok 198 new RegExp shows properly\nok 199 RegExp match object shows properly\n\n1..199\n# tests 199\n# pass  199\n\n# ok\n\n",
+        "isolation": "bwrap",
+        "command": [
+          "/var/tmp/culprit-claude/outside/ws5/node_modules/.bin/tape",
+          "test/*.js"
+        ],
+        "exitCode": 0
+      },
+      {
+        "label": "repro with fix",
+        "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+        "role": "clean_repro",
+        "patched": true,
+        "passed": true,
+        "durationMs": 578,
+        "output": "TAP version 13\n# (node:8) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/clean1-f354848/test/culprit-repro.test.js is not specified and it doesn't parse as CommonJS.\n# Reparsing as ES module because module syntax was detected. This incurs a performance overhead.\n# To eliminate this warning, add \"type\": \"module\" to /var/tmp/culprit-claude/outside/ws5/.culprit-work/outside_object_inspect_mxug48rm/clean1-f354848/package.json.\n# (Use `node --trace-warnings ...` to show where the warning was created)\n# Subtest: inspect does not throw ReferenceError when global is undefined\nok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 3.482756\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 352.000914\n",
+        "isolation": "bwrap",
+        "command": [
+          "node",
+          "--test",
+          "test/culprit-repro.test.js"
+        ],
+        "exitCode": 0
+      },
+      {
+        "label": "full suite with fix",
+        "sha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+        "role": "clean_suite",
+        "patched": true,
+        "passed": true,
+        "durationMs": 935,
+        "output": "TAP version 13\n# Subtest: inspect does not throw ReferenceError when global is undefined\nok 1 - inspect does not throw ReferenceError when global is undefined\n  ---\n  duration_ms: 5.3528\n  type: 'test'\n  ...\nTAP version 13\n# bigint\n# primitives\nok 1 should be strictly equal\nok 2 should be strictly equal\nok 3 should be strictly equal\n# objects\nok 4 should be strictly equal\nok 5 should be strictly equal\nok 6 should be strictly equal\n# syntactic primitives\nok 7 should be strictly equal\nok 8 should be strictly equal\nok 9 should be strictly equal\n# toStringTag\nok 10 object lying about being a BigInt inspects as an object\n# numericSeparator\nok 11 0n, numericSeparator false\nok 12 0n, numericSeparator true\nok 13 1234n, numericSeparator false\nok 14 1234n, numericSeparator true\nok 15 1234n, numericSeparator false\nok 16 1234n, numericSeparator true\n# circular\nok 17 should be strictly equal\nok 18 should be strictly equal\n# deep\nok 19 should be strictly equal\nok 20 should be strictly equal\nok 21 should be strictly equal\nok 22 should be strictly equal\n# element\nok 23 should be deeply equivalent\nok 24 should be deeply equivalent\nok 25 should be deeply equivalent\n# element no attr\nok 26 should be deeply equivalent\n# element with contents\nok 27 should be deeply equivalent\n# element instance\nok 28 should be deeply equivalent\n# type error\nok 29 should be strictly equal\n# fakes\nok 30 faker masquerading as Array is not shown as one\nok 31 faker masquerading as Boolean is not shown as one\nok 32 faker masquerading as Date is not shown as one\nok 33 faker masquerading as Error is not shown as one\nok 34 faker masquerading as Number is not shown as one\nok 35 faker masquerading as RegExp is not shown as one\nok 36 faker masquerading as String is not shown as one\n# function\nok 37 should be strictly equal\n# function name\nok 38 should be strictly equal\n# anon function\nok 39 should be strictly equal\n# arrow function\nok 40 should be strictly equal\n# truly nameless function\nok 41 should be strictly equal\nok 42 named function with falsy `.name` does not hide its original name\nok 43 should be strictly equal\nok 44 named function with truthy `.name` hides its original name\nok 45 should be strictly equal\nok 46 anon function with falsy `.name` does not hide its anonymity\nok 47 should be strictly equal\nok 48 anon function with truthy `.name` hides its anonymity\n# global object\nok 49 should be strictly equal\n# when Object#hasOwnProperty is deleted\nok 50 should be strictly equal\n# holes\nok 51 should be strictly equal\n# bad indent options\nok 52 undefined is invalid\nok 53 true is invalid\nok 54 false is invalid\nok 55 -1 is invalid\nok 56 1.2 is invalid\nok 57 Infinity is invalid\nok 58 -Infinity is invalid\nok 59 NaN is invalid\n# simple object with indent\nok 60 two\nok 61 tabs\n# two deep object with indent\nok 62 two\nok 63 tabs\n# simple array with all single line elements\nok 64 two\nok 65 tabs\n# array with complex elements\nok 66 two\nok 67 tabs\n# values\nok 68 two\nok 69 tabs\n# Map\nok 70 Map keys are not indented (two)\nok 71 Map keys are not indented (tabs)\nok 72 Map keys are not indented (tabs + double quotes)\nok 73 empty Map should show as empty (two)\nok 74 empty Map should show as empty (tabs)\nok 75 Map containing a Map should work (two)\nok 76 Map containing a Map should work (tabs)\n# Set\nok 77 new Set([{ a: 1 }, [\"b\"]]) should show size and contents (two)\nok 78 new Set([{ a: 1 }, [\"b\"]]) should show size and contents (tabs)\nok 79 empty Set should show as empty (two)\nok 80 empty Set should show as empty (tabs)\nok 81 Set containing a Set should work (two)\nok 82 Set containing a Set should work (tabs)\n# inspect\nok 83 should be strictly equal\nok 84 should be strictly equal\nok 85 should be strictly equal\nok 86 should be strictly equal\nok 87 `customInspect` must be a boolean or the string \"symbol\"\n# inspect custom symbol\nok 88 should be strictly equal\nok 89 should be strictly equal\nok 90 should be strictly equal\nok 91 should be strictly equal\n# symbols\nok 92 object with symbols\nok 93 object with symbols in array\n# maxStringLength\nok 94 maxStringLength must be >= 0, or Infinity, not negative\nok 95 maxStringLength option limits output\nok 96 maxStringLength option accepts `null`\nok 97 maxStringLength option accepts ∞\n# inspect options\nok 98 custom symbols will use node's inspect\nok 99 a reduced depth will be passed to node's inspect\nok 100 deep objects will receive a reduced depth\nok 101 unlike nodejs inspect, customInspect will not be used once the depth is exceeded.\n# inspect URL\nok 102 url can be inspected\n# interpolate low bytes\nok 103 should be strictly equal\n# negative zero\nok 104 inspect(0) === \"0\"\nok 105 inspect(Object(0)) === \"Object(0)\"\nok 106 inspect(-0) === \"-0\"\nok 107 inspect(Object(-0)) === \"Object(-0)\"\n# numericSeparator\nok 108 undefined is not a boolean\nok 109 null is not a boolean\nok 110 '' is not a boolean\nok 111 'foo' is not a boolean\nok 112 'a💩c' is not a boolean\nok 113 Symbol(Symbol.iterator) is not a boolean\nok 114 Symbol() is not a boolean\nok 115 Symbol(foo) is not a boolean\nok 116 Symbol(undefined) is not a boolean\nok 117 Symbol(registered!) is not a boolean\nok 118 Symbol(IntlLegacyConstructedSymbol) is not a boolean\nok 119 0 is not a boolean\nok 120 -0 is not a boolean\nok 121 42 is not a boolean\nok 122 Infinity is not a boolean\nok 123 -Infinity is not a boolean\nok 124 -1.3 is not a boolean\nok 125 0.2 is not a boolean\nok 126 1.8 is not a boolean\nok 127 0.3333333333333333 is not a boolean\nok 128 42n is not a boolean\nok 129 0n is not a boolean\nok 130 {} is not a boolean\nok 131 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 132 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 133 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 134 { valueOf: [Function: valueOf], toString: [Function: toString] } is not a boolean\nok 135 1000\nok 136 1000, numericSeparator false\nok 137 1000, numericSeparator true\nok 138 -1000\nok 139 -1000, numericSeparator false\nok 140 -1000, numericSeparator true\nok 141 fractional numbers get separators\nok 142 fractional numbers get separators\nok 143 fractional numbers get separators\n# 3 digit numbers\nok 144 all 3 digit numbers passed\n# quoteStyle option\nok 145 false is not a valid value\nok 146 true is not a valid value\nok 147 \"\" is not a valid value\nok 148 {} is not a valid value\nok 149 [] is not a valid value\nok 150 42 is not a valid value\nok 151 NaN is not a valid value\nok 152 a function is not a valid value\n# Symbol.toStringTag\nok 153 object, no Symbol.toStringTag\nok 154 object with Symbol.toStringTag\n# null objects\nok 155 null object with Symbol.toStringTag\nok 156 null object with Symbol.toStringTag\n# instances\nok 157 instance, no toStringTag, Object.prototype.toString\nok 158 instance, no toStringTag\nok 159 instance, with toStringTag, Object.prototype.toString\nok 160 instance, with toStringTag\n# undef and null\nok 161 should be strictly equal\n# values\nok 162 should be strictly equal\n# arrays with properties\nok 163 should be strictly equal\n# has\nok 164 should be strictly equal\n# indexOf seen\nok 165 should be strictly equal\n# seen seen\nok 166 should be strictly equal\n# seen seen seen\nok 167 should be strictly equal\n# symbols\nok 168 Symbol(\"foo\") should be \"Symbol(foo)\"\nok 169 Object(Symbol(\"foo\")) should be \"Object(Symbol(foo))\"\n# toStringTag\nok 170 object lying about being a Symbol inspects as an object\n# Map\nok 171 new Map([[{ a: 1 }, [\"b\"]], [3, NaN]]) should show size and contents\nok 172 empty Map should show as empty\nok 173 Map containing a Map should work\n# WeakMap\nok 174 new WeakMap([[{ a: 1 }, [\"b\"]]]) should not show size or contents\nok 175 empty WeakMap should not show as empty\n# Set\nok 176 new Set([{ a: 1 }, [\"b\"]]) should show size and contents\nok 177 empty Set should show as empty\nok 178 Set containing a Set should work\n# WeakSet\nok 179 new WeakSet([{ a: 1 }]) should not show size or contents\nok 180 empty WeakSet should not show as empty\n# WeakRef\nok 181 new WeakRef({ a: 1 }) should not show contents\n# FinalizationRegistry\nok 182 new FinalizationRegistry(function () {}) should work normallys\n# Strings\nok 183 primitive string shows as such\nok 184 primitive string shows as such, single quoted\nok 185 primitive string shows as such, double quoted\nok 186 String object shows as such\nok 187 String object shows as such, single quoted\nok 188 String object shows as such, double quoted\n# Numbers\nok 189 primitive number shows as such\nok 190 Number object shows as such\n# Booleans\nok 191 primitive true shows as such\nok 192 Boolean object true shows as such\nok 193 primitive false shows as such\nok 194 Boolean false object shows as such\n# Date\nok 195 Date shows properly\nok 196 Invalid Date shows properly\n# RegExps\nok 197 regex shows properly\nok 198 new RegExp shows properly\nok 199 RegExp match object shows properly\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 535.986217\n\n1..199\n# tests 199\n# pass  199\n\n# ok\n\n",
+        "isolation": "bwrap",
+        "command": [
+          "/var/tmp/culprit-claude/outside/ws5/node_modules/.bin/tape",
+          "test/*.js"
+        ],
+        "exitCode": 0
+      }
+    ],
+    "hypotheses": [
+      {
+        "id": "h1",
+        "kind": "code_change",
+        "title": "431bab2 “[New] add special handling for the global object” caused this error",
+        "proposals": [
+          "Commit 431bab2 introduced direct `global` reference in inspect_"
+        ],
+        "rationale": "The stack points to index.js:242 in inspect_, and 431bab2 is the only commit between releases that changes index.js and explicitly adds special handling for the global object, matching the `global is not defined` error in an edge runtime.",
+        "suspectSha": "431bab21a490ee51d35395966a504501e8c685da",
+        "status": "confirmed",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which 431bab2 (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "Changed index.js, which is in the failing stack trace",
+            "ref": "431bab21a490ee51d35395966a504501e8c685da",
+            "supports": true
+          },
+          {
+            "kind": "test",
+            "summary": "Repro test passes on the parent 383fa5e and fails on 431bab2: \"inspect does not throw ReferenceError when global is undefined\" fails with ReferenceError, the production error",
+            "ref": "test/culprit-repro.test.js",
+            "supports": true
+          }
+        ]
+      },
+      {
+        "id": "h2",
+        "kind": "infrastructure",
+        "title": "A failing dependency explains the errors",
+        "proposals": [
+          "Edge runtime lacks Node `global` and no longer provides a polyfill"
+        ],
+        "rationale": "The error is a runtime ReferenceError for `global`, which is Node-specific and may be absent in edge environments, but the previous release 8155d9e had 0/30 5xx errors, so a platform change alone is less likely than the new code path.",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "log",
+            "summary": "The errors are programming errors (ReferenceError) thrown from app code (index.js), and the logs show no failing dependency",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h3",
+        "kind": "dependency_change",
+        "title": "A dependency manifest or lockfile changed in this deploy",
+        "proposals": [
+          "Package.json dependency updates changed runtime resolution"
+        ],
+        "rationale": "Several commits between 8155d9e and f354848 modify package.json, but they are labeled Dev Deps and no lockfile change is shown, making this unlikely to affect production edge execution.",
+        "status": "supported",
+        "evidence": [
+          {
+            "kind": "diff",
+            "summary": "Dependency manifests changed: package.json, package.json, package.json, package.json, package.json, package.json, package.json, package.json, package.json",
+            "supports": true
+          }
+        ]
+      },
+      {
+        "id": "h4",
+        "kind": "input_data",
+        "title": "Failing requests share an input value that succeeding ones lack",
+        "proposals": [
+          "Specific request payloads trigger the failing path"
+        ],
+        "rationale": "All 30 requests on f354848 returned 5xx while all 30 on 8155d9e succeeded, so the failure is release-wide rather than tied to particular request contents.",
+        "status": "unknown",
+        "evidence": [
+          {
+            "kind": "log",
+            "summary": "The logs carry no request input, so the failing requests could not be compared with the others",
+            "supports": false,
+            "unknown": true
+          }
+        ]
+      },
+      {
+        "id": "h5",
+        "kind": "traffic_or_data",
+        "title": "Request volume rose enough to explain the errors",
+        "proposals": [
+          "Traffic volume or request mix changed"
+        ],
+        "rationale": "Request counts are identical at 30 before and after the deploy, with no volume spike or data change indicated, so traffic is an unlikely cause.",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "stat",
+            "summary": "Request rate 0.1/s on f354848 vs 0.1/s on 8155d9e (similar); request shapes are not compared",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h6",
+        "kind": "code_change",
+        "title": "fd4f619 “[Dev Deps] update `@ljharb/eslint-config`, `aud`, `tape`” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "fd4f6193562b4b0e95dcf5c0201b4e8cbbc4f58d",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which fd4f619 (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "fd4f6193562b4b0e95dcf5c0201b4e8cbbc4f58d",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "Not run on its own. fd4f619 is included in 383fa5e, the parent of 431bab2, where the repro test passes",
+            "ref": "fd4f6193562b4b0e95dcf5c0201b4e8cbbc4f58d",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h7",
+        "kind": "code_change",
+        "title": "68c244c “[Dev Deps] pin `jackspeak` since 2.1.2+ depends on npm aliases, which kill the install process in npm < 6” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "68c244c5174cdd877e5dcb8ee90aa3f44b2f25be",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which 68c244c (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "68c244c5174cdd877e5dcb8ee90aa3f44b2f25be",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "Not run on its own. 68c244c is included in 383fa5e, the parent of 431bab2, where the repro test passes",
+            "ref": "68c244c5174cdd877e5dcb8ee90aa3f44b2f25be",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h8",
+        "kind": "code_change",
+        "title": "054b8b9 “[Dev Deps] update `tape`” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "054b8b9b98633284cf989e582450ebfbbe53503c",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which 054b8b9 (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "054b8b9b98633284cf989e582450ebfbbe53503c",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "Not run on its own. 054b8b9 is included in 383fa5e, the parent of 431bab2, where the repro test passes",
+            "ref": "054b8b9b98633284cf989e582450ebfbbe53503c",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h9",
+        "kind": "code_change",
+        "title": "b453f6c “[Dev Deps] update `mock-property`, `tape`” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "b453f6ceeebf8a1b738a1029754092e0367a4134",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which b453f6c (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "b453f6ceeebf8a1b738a1029754092e0367a4134",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "Not run on its own. b453f6c is included in 383fa5e, the parent of 431bab2, where the repro test passes",
+            "ref": "b453f6ceeebf8a1b738a1029754092e0367a4134",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h10",
+        "kind": "code_change",
+        "title": "383fa5e “[Dev Deps] pin `glob`, since v10.3.8+ requires a broken `jackspeak`” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which 383fa5e (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "The repro test passes at 383fa5e, so the failure is not there yet",
+            "ref": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h11",
+        "kind": "code_change",
+        "title": "2476845 “[Dev Deps] temporarily remove `aud` due to breaking change in transitive deps” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "2476845e0678dd290c541c81cd3dec8420782c52",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which 2476845 (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "2476845e0678dd290c541c81cd3dec8420782c52",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "Not run on its own. 2476845 comes after 431bab2, where the repro test already fails, so it did not introduce the failure",
+            "ref": "2476845e0678dd290c541c81cd3dec8420782c52",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h12",
+        "kind": "code_change",
+        "title": "e8ffc57 “[Dev Deps] update `error-cause`” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "e8ffc577d73b92bb6a4b00c44f14e3319e374888",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which e8ffc57 (first shipped in f354848); none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of package.json is on the failing code path",
+            "ref": "e8ffc577d73b92bb6a4b00c44f14e3319e374888",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "Not run on its own. e8ffc57 comes after 431bab2, where the repro test already fails, so it did not introduce the failure",
+            "ref": "e8ffc577d73b92bb6a4b00c44f14e3319e374888",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h13",
+        "kind": "code_change",
+        "title": "f354848 “v1.13.0” caused this error",
+        "proposals": [],
+        "rationale": "Shipped in the failing deploy.",
+        "suspectSha": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "deploy",
+            "summary": "Errors appear only on release f354848, which this commit; none on 8155d9e",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": true
+          },
+          {
+            "kind": "diff",
+            "summary": "None of CHANGELOG.md, package.json is on the failing code path",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": false
+          },
+          {
+            "kind": "test",
+            "summary": "The repro test fails at f354848 too, but it already fails at its ancestor 431bab2, so f354848 did not introduce the failure",
+            "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+            "supports": false
+          }
+        ]
+      },
+      {
+        "id": "h14",
+        "kind": "config_change",
+        "title": "A configuration file in the repo changed in this deploy",
+        "proposals": [],
+        "rationale": "Baseline alternative to a code regression.",
+        "status": "eliminated",
+        "evidence": [
+          {
+            "kind": "diff",
+            "summary": "No config or environment files changed between 8155d9e and f354848 (runtime settings outside the repo are not visible to Culprit)",
+            "supports": false
+          }
+        ]
+      }
+    ],
+    "timeline": [
+      {
+        "ts": "2023-01-12T21:39:13.000Z",
+        "kind": "deploy",
+        "title": "Deploy 8155d9e (previous release, 30 requests, none of these errors)",
+        "ref": "8155d9e0721dcf8d2c07a3d262ae29f444f35e37"
+      },
+      {
+        "ts": "2023-07-04T14:43:47-05:00",
+        "kind": "commit",
+        "title": "fd4f619 [Dev Deps] update `@ljharb/eslint-config`, `aud`, `tape`",
+        "ref": "fd4f6193562b4b0e95dcf5c0201b4e8cbbc4f58d",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-07-04T14:55:36-05:00",
+        "kind": "commit",
+        "title": "68c244c [Dev Deps] pin `jackspeak` since 2.1.2+ depends on npm aliases, which kill the install process in npm < 6",
+        "ref": "68c244c5174cdd877e5dcb8ee90aa3f44b2f25be",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-07-31T13:17:34+12:00",
+        "kind": "commit",
+        "title": "054b8b9 [Dev Deps] update `tape`",
+        "ref": "054b8b9b98633284cf989e582450ebfbbe53503c",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-13T21:22:53-07:00",
+        "kind": "commit",
+        "title": "431bab2 [New] add special handling for the global object",
+        "ref": "431bab21a490ee51d35395966a504501e8c685da",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-13T21:24:03-07:00",
+        "kind": "commit",
+        "title": "b453f6c [Dev Deps] update `mock-property`, `tape`",
+        "ref": "b453f6ceeebf8a1b738a1029754092e0367a4134",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-14T09:33:56-07:00",
+        "kind": "commit",
+        "title": "383fa5e [Dev Deps] pin `glob`, since v10.3.8+ requires a broken `jackspeak`",
+        "ref": "383fa5eebc0afd705cc778a4b49d8e26452e49a8",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-14T15:41:15-07:00",
+        "kind": "commit",
+        "title": "2476845 [Dev Deps] temporarily remove `aud` due to breaking change in transitive deps",
+        "ref": "2476845e0678dd290c541c81cd3dec8420782c52",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-14T15:42:15-07:00",
+        "kind": "commit",
+        "title": "e8ffc57 [Dev Deps] update `error-cause`",
+        "ref": "e8ffc577d73b92bb6a4b00c44f14e3319e374888",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-14T20:43:55-07:00",
+        "kind": "commit",
+        "title": "f354848 v1.13.0",
+        "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8",
+        "author": "Jordan Harband"
+      },
+      {
+        "ts": "2023-10-15T03:43:55.000Z",
+        "kind": "deploy",
+        "title": "Deploy f354848",
+        "ref": "f354848b280d9ea922938c429d0bba92d75e5bc8"
+      },
+      {
+        "ts": "2023-10-15T03:44:25.000Z",
+        "kind": "first_error",
+        "title": "First ReferenceError: global is not defined"
+      },
+      {
+        "ts": "2023-10-15T03:54:05.000Z",
+        "kind": "error_spike",
+        "title": "30/30 requests failing on f354848 (100%)"
+      },
+      {
+        "ts": "2023-10-15T03:54:25.000Z",
+        "kind": "alert",
+        "title": "Alert: Edge function errors after dependency upgrade"
+      }
+    ],
+    "llmCalls": [
+      {
+        "purpose": "propose hypotheses",
+        "requestedModel": "auto",
+        "servedModel": "deepseek-v4p1-flash-1214-ultrafast",
+        "ms": 1861,
+        "promptTokens": 880,
+        "completionTokens": 1034,
+        "traceId": "e9c2e28a-497e-417c-937a-c62311e1d2f9",
+        "finishReason": "stop"
+      },
+      {
+        "purpose": "write repro test (attempt 1)",
+        "requestedModel": "auto",
+        "servedModel": "deepseek-v4p1-flash-1214-ultrafast",
+        "ms": 7388,
+        "promptTokens": 2053,
+        "completionTokens": 7232,
+        "traceId": "47fedd5e-0734-4ab2-acdf-fc1f92c851a6",
+        "finishReason": "stop"
+      },
+      {
+        "purpose": "write fix (attempt 1)",
+        "requestedModel": "auto",
+        "servedModel": "deepseek-v4p1-flash-1214-ultrafast",
+        "ms": 3375,
+        "promptTokens": 914,
+        "completionTokens": 2503,
+        "traceId": "6359f2c2-0e2c-4411-a37f-5ad884eb33d3",
+        "finishReason": "stop"
+      },
+      {
+        "purpose": "write root cause summary",
+        "requestedModel": "auto",
+        "servedModel": "deepseek-v4p1-flash-1214-ultrafast",
+        "ms": 1101,
+        "promptTokens": 1075,
+        "completionTokens": 391,
+        "traceId": "707ea9cf-c1fa-42c3-aefd-266937828d6a",
+        "finishReason": "stop"
+      }
+    ],
+    "durationMs": 17892
+  }
+}
