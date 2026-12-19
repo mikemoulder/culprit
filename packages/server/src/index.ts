@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { investigate, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
+import { investigate, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const DATA = join(ROOT, '.culprit/investigations');
@@ -40,6 +40,9 @@ for (const f of readdirSync(DATA).filter((f) => f.endsWith('.json'))) {
   try {
     const inv = JSON.parse(readFileSync(join(DATA, f), 'utf8')) as Investigation;
     if (inv.status === 'running') inv.status = 'failed';
+    // Reports saved before the outcome model get one rebuilt from their recorded runs (in memory only).
+    if (inv.report) inv.report = normalizeReport(inv.report, inv.events);
+    for (const e of inv.events) if (e.type === 'report') e.report = normalizeReport(e.report, inv.events);
     investigations.set(inv.id, inv);
   } catch {}
 }
@@ -48,14 +51,28 @@ const persist = (inv: Investigation) => writeFileSync(join(DATA, `${inv.id}.json
 const sse = (res: ServerResponse, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 const summary = (i: Investigation) => {
   const gh = githubRemote(i.alert.repo);
+  const r = i.report;
+  const o = r?.outcome;
+  const s7 = (sha?: string) => sha?.slice(0, 7);
+  const row = (label: string, run?: { sha: string; passed: boolean }) => (run ? [{ label, sha: s7(run.sha)!, passed: run.passed }] : []);
   return {
-    id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status,
-    confidence: i.report?.confidence, guilty: i.report?.guiltySha?.slice(0, 7), durationMs: i.report?.durationMs,
-    guiltySubject: i.report?.guiltySubject, guiltyAuthor: i.report?.guiltyAuthor, parent: i.report?.parentSha?.slice(0, 7),
-    fixVerified: Boolean(i.report?.fix?.verified),
+    id: i.id, alert: i.alert, startedAt: i.startedAt, status: i.status, durationMs: r?.durationMs,
+    outcome: o ? {
+      status: o.status, headline: o.headline, reasons: o.reasons, causeConfidence: o.causeConfidence, fixReadiness: o.fixReadiness,
+      confirmed: s7(o.confirmedSha), suspected: s7(o.suspectedSha), legacy: o.legacy ?? false,
+    } : null,
+    suspectSubject: r?.suspectSubject, suspectAuthor: r?.suspectAuthor, parent: s7(r?.parentSha),
+    // The proof as recorded: each row is a run that happened, with its real result.
+    proof: o?.proof ? [
+      ...row('Repro test on the parent', o.proof.parent),
+      ...row('Repro test on the confirmed commit', o.proof.suspect),
+      ...(o.proof.deploy.sha !== o.proof.suspect.sha ? row('Repro test on the failing deploy', o.proof.deploy) : []),
+      ...row('Repro test with the fix, clean checkout', o.fixCheck?.repro),
+      ...row(`Full suite with the fix, clean checkout${o.fixCheck ? ` (${o.fixCheck.suiteTests} tests)` : ''}`, o.fixCheck?.suite),
+    ] : [],
     github: gh ? `${gh.owner}/${gh.name}` : null,
     pr: i.pr ?? null,
-    prBlocker: i.report ? prBlocker(i.alert.repo, i.report) : null,
+    prBlocker: r ? prBlocker(i.alert.repo, r) : null,
   };
 };
 const prInFlight = new Map<string, Promise<PrResult>>();

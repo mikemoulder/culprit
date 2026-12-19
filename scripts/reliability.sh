@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs every demo scenario N times from a clean state and records whether Culprit
-# named the right commit, its confidence, whether the fix verified, and model attempts.
+# confirmed the right commit, its outcome, whether the fix verified on a clean checkout, and model attempts.
+# Run it with DEMO_REMOTE= (empty) so seeding never force-pushes the public mirror.
 # Usage: scripts/reliability.sh [runs-per-scenario] [scenario...]
 set -u
 cd "$(dirname "$0")/.."
@@ -13,7 +14,7 @@ declare -A EXPECT=(
   [red-herring]="discounts: normalize codes from mobile clients"
 )
 OUT=.culprit/reliability.tsv
-printf "scenario\trun\tcorrect\tconfidence\tfix_verified\tseconds\trepro_attempts\tfix_attempts\tmodels\n" > "$OUT"
+printf "scenario\trun\tcorrect\toutcome\tcause_confidence\tfix_verified\tseconds\trepro_attempts\tfix_attempts\tmodels\n" > "$OUT"
 for sc in ${SCENARIOS[@]}; do
   for i in $(seq 1 "$N"); do
     node scripts/demo.mjs reset
@@ -26,13 +27,16 @@ sc, i, expect, path = sys.argv[1:]
 try:
     r = json.load(open(path))
 except Exception as e:
-    print(f"{sc}\t{i}\tERROR\t-\t-\t-\t-\t-\t{type(e).__name__}"); sys.exit()
+    print(f"{sc}\t{i}\tERROR\t-\t-\t-\t-\t-\t-\t{type(e).__name__}"); sys.exit()
 calls = r.get('llmCalls', [])
 repro = sum(1 for c in calls if c['purpose'].startswith('write repro test'))
 fix = sum(1 for c in calls if c['purpose'].startswith('write fix'))
 models = collections.Counter(c['servedModel'] for c in calls)
-print("\t".join([sc, i, 'yes' if r.get('guiltySubject') == expect else 'NO', r.get('confidence', '-'),
-    'yes' if (r.get('fix') or {}).get('verified') else 'no', f"{r['durationMs']/1000:.1f}", str(repro), str(fix),
+o = r.get('outcome') or {}
+# Correct only when the gate confirmed the expected commit; a matching suspect that is not proven does not count.
+correct = 'yes' if o.get('confirmedSha') and r.get('suspectSubject') == expect else 'NO'
+print("\t".join([sc, i, correct, o.get('status', '-'), o.get('causeConfidence', '-'),
+    'yes' if o.get('fixReadiness') == 'verified' else 'no', f"{r['durationMs']/1000:.1f}", str(repro), str(fix),
     ",".join(f"{m}x{n}" for m, n in models.items())]))
 PY
     tail -1 "$OUT"

@@ -1,7 +1,7 @@
 import { ScanSearch, Play, TriangleAlert, LoaderCircle, Check, X, ArrowRight, GitPullRequestArrow, GitCommitHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { portrait } from '../people';
-import type { Summary } from '../types';
+import { OUTCOME_LABEL, type Summary } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
 
@@ -16,23 +16,23 @@ const SCENARIOS = [
 const secs = (ms?: number) => (ms ? `${(ms / 1000).toFixed(1)} s` : '');
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { hour12: false, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-/** The latest solved case, shown as its own evidence: who, what, and the test that proves it. */
+/** The latest verified case, shown as its own evidence: who, what, and the recorded runs that prove it. */
 function LatestCase({ c, onOpen }: { c: Summary; onOpen: () => void }) {
-  const face = portrait(c.guiltyAuthor);
+  const face = portrait(c.suspectAuthor);
   return (
     <article className="case">
       <p className="case-alert">{c.alert.title}</p>
       <div className="case-who">
         {face ? <img src={face} alt="" /> : <span className="case-noface"><GitCommitHorizontal size={18} strokeWidth={1.5} /></span>}
         <div>
-          <h2><span className="sha">{c.guilty}</span>{c.guiltySubject}</h2>
-          <p>{c.guiltyAuthor ? `${c.guiltyAuthor}'s commit. ` : ''}Found and fixed in {secs(c.durationMs)}, {c.confidence} confidence.</p>
+          <h2><span className="sha">{c.outcome?.confirmed}</span>{c.suspectSubject}</h2>
+          <p>{c.suspectAuthor ? `${c.suspectAuthor}'s commit. ` : ''}Found and fixed in {secs(c.durationMs)}, cause confidence {c.outcome?.causeConfidence}.</p>
         </div>
       </div>
-      <ol className="case-proof" aria-label="Reproducing test results">
-        <li><Check size={14} strokeWidth={2} /><span>Passes on the parent</span><span className="mono">{c.parent}</span></li>
-        <li className="fail"><X size={14} strokeWidth={2} /><span>Fails on the guilty commit</span><span className="mono">{c.guilty}</span></li>
-        <li><Check size={14} strokeWidth={2} /><span>Passes with the fix, along with the full suite</span><span /></li>
+      <ol className="case-proof" aria-label="Recorded test runs">
+        {(c.proof ?? []).map((p, i) => (
+          <li key={i} className={p.passed ? '' : 'fail'}>{p.passed ? <Check size={14} strokeWidth={2} /> : <X size={14} strokeWidth={2} />}<span>{p.label}: {p.passed ? 'passes' : 'fails'}</span><span className="mono">{p.sha}</span></li>
+        ))}
       </ol>
       <div className="case-actions">
         <button className="btn" onClick={onOpen}>Open the case <ArrowRight {...ICON} /></button>
@@ -58,7 +58,7 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
     }
   };
   const running = list.find((i) => i.status === 'running');
-  const solved = list.filter((i) => i.status === 'done' && i.guilty);
+  const solved = list.filter((i) => i.status === 'done' && i.outcome?.status === 'verified_fix');
   const latest = solved.find((i) => i.pr) ?? solved[0];
   const earlier = list.filter((i) => i !== latest).slice(0, 6);
 
@@ -111,7 +111,8 @@ export function Lobby({ list, error, onOpen }: { list: Summary[]; error: string 
                   <li key={i.id}>
                     <a href={`#/i/${i.id}`} onClick={(e) => { e.preventDefault(); onOpen(i.id); }}>
                       <span className="t">
-                        {i.status === 'running' ? 'Investigating' : i.status === 'failed' ? 'Stopped' : <><span className="sha">{i.guilty}</span>{i.guiltySubject ?? 'No guilty commit found'}</>}
+                        {i.status === 'running' ? 'Investigating' : i.status === 'failed' || !i.outcome ? 'Stopped'
+                          : <>{OUTCOME_LABEL[i.outcome.status]}: {i.outcome.confirmed ?? i.outcome.suspected ? <><span className="sha">{i.outcome.confirmed ?? i.outcome.suspected}</span>{i.suspectSubject}</> : 'no suspect'}</>}
                       </span>
                       <span className="m">{when(i.startedAt)}</span>
                       <span className="m sub">{i.alert.title}</span>

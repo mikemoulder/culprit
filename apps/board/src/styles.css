@@ -113,6 +113,8 @@ button { font: inherit; color: inherit; }
 .verdict-title { font-size: 22px; font-weight: 500; letter-spacing: -0.02em; line-height: 1.2; margin: 0; }
 .verdict-title .sha { font: 500 20px var(--mono); padding: 1px 8px; border-radius: var(--r-chip); background: var(--bright); color: var(--on-bright); margin-right: 10px; }
 .verdict-cause { color: var(--ink-2); font-size: var(--fs-body); margin: 8px 0 0; max-width: 980px; text-wrap: pretty; }
+.verdict-reasons { margin: 8px 0 0; padding: 0 0 0 16px; max-width: 980px; color: var(--ink-3); font-size: var(--fs-small); line-height: 1.45; }
+.verdict-reasons li + li { margin-top: 2px; }
 .verdict-actions { display: flex; gap: var(--s2); align-self: start; }
 .stat-inline { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--ink-2); }
 .stat-inline strong { color: var(--ink); font-weight: 500; }

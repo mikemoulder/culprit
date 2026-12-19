@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { CodeBlock, DiffBlock } from './Code';
 import { portrait, initials } from '../people';
 import { STEPS, useNow, type BoardState } from '../useInvestigation';
-import type { Hypothesis, Summary, TestRun, TimelineItem } from '../types';
+import { OUTCOME_LABEL, type Hypothesis, type RunRole, type Summary, type TestRun, type TimelineItem } from '../types';
 
 const ICON = { size: 14, strokeWidth: 1.5 } as const;
 
@@ -31,6 +31,7 @@ function Topbar({ s, onBack }: { s: BoardState; onBack: () => void }) {
   const now = useNow(running);
   const started = s.meta ? Date.parse(s.meta.startedAt) : now;
   const elapsed = s.report ? s.report.durationMs : s.ended ? s.lastAt : now - started;
+  const o = s.report?.outcome;
   return (
     <header className="topbar">
       <button className="btn" onClick={onBack} aria-label="All incidents"><ArrowLeft {...ICON} /></button>
@@ -39,9 +40,9 @@ function Topbar({ s, onBack }: { s: BoardState; onBack: () => void }) {
       <div className="incident-title">{s.meta?.alert.title ?? 'Loading incident'}</div>
       <div className="spacer" />
       <div className="live">
-        {running ? <><span className="dot pulse" /> Investigating</> : s.report ? <><span className="dot" /> Root cause found</> : <><span className="dot hollow" /> Stopped</>}
+        {running ? <><span className="dot pulse" /> Investigating</> : o ? <><span className={`dot ${o.confirmedSha ? '' : 'hollow'}`} /> {OUTCOME_LABEL[o.status]}</> : <><span className="dot hollow" /> Stopped</>}
       </div>
-      <div className="timer-label">Time to root cause</div>
+      <div className="timer-label">{running ? 'Elapsed' : o?.status === 'verified_fix' ? 'Time to verified fix' : 'Investigation time'}</div>
       <div className="timer" aria-live="off">{fmtElapsed(elapsed)}</div>
     </header>
   );
@@ -111,41 +112,50 @@ function Band({ s, summary }: { s: BoardState; summary?: Summary }) {
     window.setTimeout(() => setCopied(false), 1800);
   };
   const failing = s.signatures[0];
+  const o = r.outcome;
+  const confirmed = Boolean(o.confirmedSha);
+  const sha = o.confirmedSha ?? o.suspectedSha;
+  const verified = o.fixReadiness === 'verified';
   return (
     <section className="band" aria-label="Verdict">
       <div className="verdict">
         <div className="verdict-face">
-          {r.guiltyAuthor && portrait(r.guiltyAuthor) ? <img src={portrait(r.guiltyAuthor)!} alt={r.guiltyAuthor} /> : <div className="rail-dot" style={{ width: 72, height: 72 }}><GitCommitHorizontal size={24} strokeWidth={1.5} /></div>}
-          <span className="badge"><Fingerprint size={14} strokeWidth={1.8} /></span>
+          {confirmed && r.suspectAuthor && portrait(r.suspectAuthor) ? <img src={portrait(r.suspectAuthor)!} alt={r.suspectAuthor} /> : <div className="rail-dot" style={{ width: 72, height: 72 }}><GitCommitHorizontal size={24} strokeWidth={1.5} /></div>}
+          {confirmed && <span className="badge"><Fingerprint size={14} strokeWidth={1.8} /></span>}
         </div>
         <div>
           <div className="verdict-kicker">
-            <span className={`confidence ${r.confidence}`}>{r.confidence === 'high' && <Check size={13} strokeWidth={2.2} />}{r.confidence[0].toUpperCase() + r.confidence.slice(1)} confidence</span>
-            {r.guiltyAuthor && <span className="stat-inline">by <strong>{r.guiltyAuthor}</strong></span>}
+            <span className={`confidence ${confirmed ? o.causeConfidence : 'low'}`}>{confirmed && <Check size={13} strokeWidth={2.2} />}{OUTCOME_LABEL[o.status]}</span>
+            {sha && <span className="stat-inline">cause confidence <strong>{o.causeConfidence}</strong></span>}
+            {r.suspectAuthor && sha && <span className="stat-inline">{confirmed ? 'by' : 'suspect by'} <strong>{r.suspectAuthor}</strong></span>}
             {failing && <span className="stat-inline"><strong className="mono">{failing.count}</strong> failed requests</span>}
-            <span className="stat-inline"><strong className="mono">{(r.durationMs / 1000).toFixed(1)}s</strong> to verified fix</span>
+            <span className="stat-inline"><strong className="mono">{(r.durationMs / 1000).toFixed(1)}s</strong> {verified ? 'to verified fix' : 'investigation'}</span>
           </div>
           <h1 className="verdict-title">
-            {r.guiltySha && <span className="sha">{short(r.guiltySha)}</span>}
-            {r.guiltySubject ?? 'No guilty commit identified'}
+            {sha && !confirmed && 'Suspected: '}
+            {sha && <span className="sha">{short(sha)}</span>}
+            {sha ? r.suspectSubject : 'No cause confirmed'}
           </h1>
           <p className="verdict-cause">{r.rootCause}</p>
+          <ul className="verdict-reasons" aria-label="Why">
+            {o.reasons.map((x, i) => <li key={i}>{x}</li>)}
+          </ul>
         </div>
         <div className="verdict-side">
           <div className="verdict-actions">
             <button className="btn lg" onClick={download} aria-label="Download report"><Download {...ICON} /></button>
-            <button className="btn lg" onClick={copyPatch} disabled={!r.fix?.verified}>
+            <button className="btn lg" onClick={copyPatch} disabled={!verified}>
               {copied ? <><Check {...ICON} /> Copied</> : <><Copy {...ICON} /> Copy patch</>}
             </button>
             {prUrl ? (
               <a className="btn lg primary" href={prUrl} target="_blank" rel="noreferrer"><GitPullRequestArrow {...ICON} /> View PR #{prNumber} <ExternalLink size={12} strokeWidth={1.5} /></a>
             ) : (
-              <button className="btn lg primary" onClick={openPr} disabled={!r.fix?.verified || pr.busy || Boolean(summary?.prBlocker)} title={summary?.prBlocker ?? undefined}>
+              <button className="btn lg primary" onClick={openPr} disabled={!verified || pr.busy || Boolean(summary?.prBlocker)} title={summary?.prBlocker ?? undefined}>
                 {pr.busy ? <><LoaderCircle {...ICON} className="spin" /> Opening PR</> : <><GitPullRequestArrow {...ICON} /> Open fix PR</>}
               </button>
             )}
           </div>
-          {(pr.error || (summary?.prBlocker && r.fix?.verified)) && <p className="verdict-note">{pr.error ?? summary?.prBlocker}</p>}
+          {(pr.error || (summary?.prBlocker && verified)) && <p className="verdict-note">{pr.error ?? summary?.prBlocker}</p>}
           {prUrl && <p className="verdict-note">Branch pushed to {summary?.github}. Nothing is merged until you review it.</p>}
         </div>
       </div>
@@ -159,7 +169,7 @@ const TL_ICON: Record<TimelineItem['kind'], typeof Rocket> = {
 };
 
 function Timeline({ s }: { s: BoardState }) {
-  const guilty = s.report?.guiltySha;
+  const guilty = s.report?.outcome.confirmedSha;
   return (
     <section className="col" aria-label="Timeline">
       <div className="col-head"><h2>Timeline</h2><span className="count">{s.timeline.length ? `${s.timeline.length} events` : ''}</span></div>
@@ -237,7 +247,8 @@ function Hypotheses({ s }: { s: BoardState }) {
 }
 
 // ── proof ──────────────────────────────────────────────────────────────────
-function findRun(runs: TestRun[], label: string) { return runs.filter((r) => r.label === label).at(-1); }
+/** The latest run for a role. Reports saved before roles existed are matched by label. */
+function findRun(runs: TestRun[], role: RunRole, legacyLabel: string) { return runs.filter((r) => (r.role ? r.role === role : r.label === legacyLabel)).at(-1); }
 
 function RailNode({ role, sha, run, face, expectFail }: { role: string; sha?: string; run?: TestRun; face?: string; expectFail?: boolean }) {
   const state = !run ? 'wait' : run.passed ? 'pass' : 'fail';
@@ -252,11 +263,13 @@ function RailNode({ role, sha, run, face, expectFail }: { role: string; sha?: st
 }
 
 function Proof({ s }: { s: BoardState }) {
-  const suspectRun = findRun(s.runs, 'repro on suspect');
-  const parentRun = findRun(s.runs, 'repro on parent');
-  const fixRun = findRun(s.runs, 'repro with fix');
-  const suiteRun = findRun(s.runs, 'full suite with fix');
-  const guiltyAuthor = s.report?.guiltyAuthor ?? s.timeline.find((t) => t.kind === 'commit' && t.ref === suspectRun?.sha)?.author;
+  const suspectRun = findRun(s.runs, 'suspect', 'repro on suspect');
+  const parentRun = findRun(s.runs, 'parent', 'repro on parent');
+  const fixRun = findRun(s.runs, 'clean_repro', 'repro with fix');
+  const suiteRun = findRun(s.runs, 'clean_suite', 'full suite with fix');
+  const o = s.report?.outcome;
+  const verified = o?.fixReadiness === 'verified';
+  const suspectAuthor = s.report?.suspectAuthor ?? s.timeline.find((t) => t.kind === 'commit' && t.ref === suspectRun?.sha)?.author;
   const reproStep = s.steps.reproduce?.status;
   const testSection = (
     <>
@@ -271,8 +284,12 @@ function Proof({ s }: { s: BoardState }) {
   );
   const fixSection = (
     <>
-      <div className="section-title"><GitCommitHorizontal {...ICON} /><h3>Verified fix</h3>{s.report?.fix?.verified && <span className="section-note"><Check size={12} strokeWidth={2} /> Passes the repro test and the full suite</span>}</div>
-      {s.diff ? <DiffBlock diff={s.diff} /> : <div className="placeholder">{s.steps.fix?.status === 'running' ? 'Generating a fix and running it against the repro test and the full suite' : 'Appears once the failure is reproduced'}</div>}
+      <div className="section-title"><GitCommitHorizontal {...ICON} /><h3>{verified ? 'Verified fix' : 'Fix'}</h3>{verified && <span className="section-note"><Check size={12} strokeWidth={2} /> Passes the repro test and the full suite on a clean checkout</span>}</div>
+      {s.diff && verified ? <DiffBlock diff={s.diff} /> : <div className="placeholder">{
+        s.steps.fix?.status === 'running' ? 'Generating a fix, then re-running it on a clean checkout against the repro test and the full suite'
+          : o?.status === 'cause_confirmed' ? `No fix passed verification. ${o.reasons.at(-1)} Roll back the deploy.`
+          : o ? 'No fix: the cause is not confirmed.'
+          : 'Appears once the cause is confirmed'}</div>}
     </>
   );
   return (
@@ -281,7 +298,7 @@ function Proof({ s }: { s: BoardState }) {
       <div className="col-body">
         <div className="rail" aria-label="Reproduction across commits">
           <RailNode role="Parent" sha={parentRun?.sha ?? s.report?.parentSha} run={parentRun} />
-          <RailNode role="Guilty commit" sha={suspectRun?.sha ?? s.report?.guiltySha} run={suspectRun} face={suspectRun && !suspectRun.passed ? guiltyAuthor : undefined} expectFail />
+          <RailNode role={o?.confirmedSha ? 'Guilty commit' : 'Suspect'} sha={suspectRun?.sha ?? o?.suspectedSha} run={suspectRun} face={suspectRun && !suspectRun.passed ? suspectAuthor : undefined} expectFail />
           <RailNode role="With fix" sha={fixRun?.sha} run={fixRun && suiteRun ? { ...fixRun, passed: fixRun.passed && suiteRun.passed } : fixRun} />
         </div>
 
@@ -298,7 +315,7 @@ function Proof({ s }: { s: BoardState }) {
         )}
 
         {/* Once a verified fix exists it is the payoff, so it moves above the test. */}
-        {s.diff ? <>{fixSection}{testSection}</> : <>{testSection}{fixSection}</>}
+        {s.diff && verified ? <>{fixSection}{testSection}</> : <>{testSection}{fixSection}</>}
       </div>
     </section>
   );
