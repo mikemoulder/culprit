@@ -1,0 +1,11 @@
+{
+  "services": {
+    "ember-goods": {
+      "repo": ".culprit/demo/shop",
+      "logs": { "file": ".culprit/demo/logs/shop.jsonl" },
+      "deploys": { "file": ".culprit/demo/deploys.jsonl" },
+      "testCommand": ["npm", "test", "--silent"],
+      "sentryProjects": ["ember-goods"]
+    }
+  }
+}

@@ -23,7 +23,7 @@ export class Sandbox {
   private trees = new Map<string, string>();
   private home: string;
   readonly isolation: 'bwrap' | 'env';
-  constructor(private repo: string, private root: string, private opts: { timeoutMs?: number; suiteTimeoutMs?: number } = {}) {
+  constructor(private repo: string, private root: string, private opts: { timeoutMs?: number; suiteTimeoutMs?: number; suiteCommand?: string[] } = {}) {
     mkdirSync(root, { recursive: true });
     this.home = mkdtempSync(join(root, 'home-'));
     this.isolation = bwrapWorks() ? 'bwrap' : 'env';
@@ -102,7 +102,7 @@ export class Sandbox {
   }
 
   runSuite(dir: string, o: RunOptions) {
-    return this.run(dir, ['npm', 'test', '--silent'], { ...o, timeoutMs: o.timeoutMs ?? this.opts.suiteTimeoutMs ?? 60_000 });
+    return this.run(dir, this.opts.suiteCommand ?? ['npm', 'test', '--silent'], { ...o, timeoutMs: o.timeoutMs ?? this.opts.suiteTimeoutMs ?? 60_000 });
   }
 
   /** The patch for exactly these paths, new files included. */

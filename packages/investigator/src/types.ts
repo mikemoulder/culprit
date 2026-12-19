@@ -12,6 +12,8 @@ export interface Alert {
   repo: string;
   logFile: string;
   deploysFile: string;
+  /** The full test suite as argv, from the service registry. Default: npm test --silent. */
+  testCommand?: string[];
 }
 
 export interface LogEvent {

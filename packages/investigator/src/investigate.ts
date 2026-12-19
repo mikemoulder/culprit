@@ -39,7 +39,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
   const emit: Emit = (e) => rawEmit(structuredClone(e));
   const llm = opts.llm ?? new Llm(emit);
   const repo = alert.repo;
-  const sandbox = new Sandbox(repo, opts.workDir ?? join(repo, '..', '.culprit-work', alert.id), { timeoutMs: opts.testTimeoutMs });
+  const sandbox = new Sandbox(repo, opts.workDir ?? join(repo, '..', '.culprit-work', alert.id), { timeoutMs: opts.testTimeoutMs, suiteCommand: alert.testCommand });
   const proofRuns: TestRun[] = [];
   const record = (run: TestRun) => { proofRuns.push(run); emit({ type: 'test_run', run }); return run; };
   const runRepro = (sha: string, role: RunRole, label: string, test: { path: string; code: string }) =>

@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BodyTooLarge, loadRegistry, parseAlert, readBodyCapped } from './intake.js';
 import { archiveRevision, correctLegacyEvidence, investigate, revisionWhere, normalizeEvents, normalizeReport, openFixPr, prBlocker, githubRemote, type Alert, type InvestigationEvent, type Report, type PrResult } from '@culprit/investigator';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -113,11 +114,16 @@ function startInvestigation(alert: Alert): Investigation {
   return inv;
 }
 
+const MAX_BODY = Number(process.env.CULPRIT_MAX_BODY ?? 64 * 1024);
+class BadJson extends Error {}
 async function readBody(req: IncomingMessage): Promise<any> {
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  return body ? JSON.parse(body) : {};
+  const raw = (await readBodyCapped(req, MAX_BODY)).toString('utf8');
+  try { return raw ? JSON.parse(raw) : {}; } catch { throw new BadJson('the body is not valid JSON'); }
 }
+
+// Which services Culprit may investigate, and where their code, logs, deploys and tests live.
+const SERVICES = process.env.CULPRIT_SERVICES ?? join(ROOT, 'culprit.services.json');
+const registry = loadRegistry(SERVICES);
 
 function json(res: ServerResponse, status: number, payload: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -139,9 +145,10 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
   try {
     if (req.method === 'POST' && path === '/api/alerts') {
-      const alert = (await readBody(req)) as Alert;
-      if (!alert?.id || !alert.repo || !alert.logFile || !alert.deploysFile) return json(res, 400, { error: 'alert needs id, repo, logFile, deploysFile' });
-      return json(res, 202, summary(startInvestigation(alert)));
+      const parsed = parseAlert(await readBody(req), registry);
+      if (!parsed.ok) return json(res, 400, { error: parsed.error });
+      if (investigations.has(parsed.alert.id)) return json(res, 409, { error: `alert ${parsed.alert.id} is already under investigation` });
+      return json(res, 202, summary(startInvestigation(parsed.alert)));
     }
     if (req.method === 'GET' && path === '/api/investigations') {
       return json(res, 200, [...investigations.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).map(summary));
@@ -211,8 +218,12 @@ const server = createServer(async (req, res) => {
     }
     json(res, 404, { error: 'not found' });
   } catch (err) {
+    if (err instanceof BodyTooLarge) return json(res, 413, { error: `request body over ${MAX_BODY} bytes` });
+    if (err instanceof BadJson) return json(res, 400, { error: err.message });
     json(res, 500, { error: (err as Error).message });
   }
 });
 
-server.listen(PORT, () => console.log(`Culprit server on http://localhost:${PORT}  (webhook: POST /api/alerts)`));
+// Loopback only by default: the board and webhooks can start work on this machine. Set HOST to expose it deliberately.
+const HOST = process.env.HOST ?? '127.0.0.1';
+server.listen(PORT, HOST, () => console.log(`Culprit server on http://${HOST}:${PORT}  (webhook: POST /api/alerts; services: ${[...registry.keys()].join(', ')})`));

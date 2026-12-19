@@ -22,7 +22,7 @@
     "board:build": "npm run -w @culprit/board build",
     "start": "npm run board:build && npm run server",
     "typecheck": "tsc -p packages/investigator && tsc -p packages/server && tsc -p apps/board",
-    "test": "node --import tsx --test packages/investigator/src/*.test.ts && npm --prefix demo/shop test",
+    "test": "node --import tsx --test packages/investigator/src/*.test.ts packages/server/src/*.test.ts && npm --prefix demo/shop test",
     "reliability": "bash scripts/reliability.sh"
   },
   "license": "MIT",

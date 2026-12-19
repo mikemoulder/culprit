@@ -270,7 +270,9 @@ async function incident(name) {
   appendFileSync(TRUTH, JSON.stringify({ alertId: alert.id, scenario: name, expect: guilty }) + '\n');
   console.log(`ALERT ${alert.id}: ${alert.title} (error rate ${alert.signal.errorRate})`);
   const webhook = process.env.CULPRIT_WEBHOOK;
-  if (webhook) await fetch(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(alert) }).catch((e) => console.error('webhook failed:', e.message));
+  // The webhook names the service only; the server's registry knows where its repo, logs and deploys are.
+  const { repo: _r, logFile: _l, deploysFile: _d, ...payload } = alert;
+  if (webhook) await fetch(webhook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }).catch((e) => console.error('webhook failed:', e.message));
   return alert;
 }
 
