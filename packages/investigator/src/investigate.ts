@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
@@ -180,6 +181,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
     const pathFiles = sig.stackFiles;
     const observed = {
       caveats: c.releaseNote ? [c.releaseNote] : undefined,
+      notes: c.rangeNote ? [c.rangeNote] : undefined,
       context: explainWithoutCause(hypotheses, c, sig, suspectCommits.length === 0),
       deploySha: c.badDeploy.sha, suspectedSha: suspect?.sha, parentSha, order: c.candidates.map((c) => c.sha), merges,
       production, pathFiles, repro, reproNote, bisectNote, runs: proofRuns, fixAttempted: false,
@@ -333,7 +335,12 @@ export interface Context {
   requests: LogEvent[];
   /** Set when the alert's release has no deploy record. */
   releaseNote?: string;
+  /** Set when the range had to start before the previous deploy. */
+  rangeNote?: string;
 }
+
+/** Fewest requests a release needs before "none of these errors" means anything. */
+const MIN_TRAFFIC = 5;
 
 /**
  * Evidence scoped to the alert: logs up to the alert time and from the previous deploy on, errors on
@@ -348,29 +355,64 @@ export function gather(alert: Alert): Context {
   const badDeploy = matched ?? deploys.at(-1);
   if (!badDeploy) throw new Error('No deploy records found before the alert.');
   const releaseNote = matched ? undefined : `The alert's release "${alert.release}" has no deploy record, so Culprit investigated the latest deploy ${badDeploy.shortSha} instead; the link between the two is not verified.`;
-  const lastGood = [...deploys].reverse().find((d) => d.ts < badDeploy.ts && d.sha !== badDeploy.sha);
+  const earlier = [...deploys].reverse().filter((d) => d.ts < badDeploy.ts && d.sha !== badDeploy.sha);
+  let lastGood: Deploy | undefined = earlier[0];
   const route = alert.signal.route;
   const onRoute = (l: LogEvent) => !route || l.route === route;
-  const window = logs.filter((l) => l.ts >= (lastGood?.ts ?? ''));
-  let signatures = groupErrors(window.filter(onRoute), alert.repo);
   const want = alert.signature;
-  if (want) {
+  const rank = (groups: ErrorSignature[]) => {
+    if (!want) return groups;
     const match = (g: ErrorSignature) => (!want.name || g.name === want.name) && (!want.code || g.code === want.code) && (!want.message || messageCore(g.message) === messageCore(want.message));
-    signatures = [...signatures.filter(match), ...signatures.filter((g) => !match(g))];
+    return [...groups.filter(match), ...groups.filter((g) => !match(g))];
+  };
+  let window = logs.filter((l) => l.ts >= (lastGood?.ts ?? ''));
+  let signatures = rank(groupErrors(window.filter(onRoute), alert.repo));
+  // The previous release may already have been failing (the regression shipped one deploy earlier).
+  // Unless a failing dependency explains that, walk back to the last release that had traffic and
+  // none of these errors. A release without traffic proves nothing and is never called healthy.
+  let rangeNote: string | undefined;
+  const top = signatures[0];
+  const prev = lastGood;
+  if (top && prev && (top.releases[prev.shortSha] ?? 0) > 0 && !window.some(upFailed)) {
+    const same = (l: LogEvent) => onRoute(l) && (l.status ?? 500) >= 500 && l.error?.name === top.name && (l.error.code ?? '') === (top.code ?? '');
+    const quiet: string[] = [];
+    let found: { d: Deploy; requests: number } | undefined;
+    for (const d of earlier.slice(1)) {
+      const mine = logs.filter((l) => l.release === d.shortSha);
+      if (mine.some(same)) continue;
+      const requests = mine.filter((l) => onRoute(l) && l.status !== undefined).length;
+      if (requests < MIN_TRAFFIC) { quiet.push(d.shortSha); continue; }
+      found = { d, requests };
+      break;
+    }
+    const quietNote = quiet.length ? `; ${quiet.join(', ')} had no traffic (fewer than ${MIN_TRAFFIC} requests), so ${quiet.length === 1 ? 'it' : 'they'} could not be called healthy` : '';
+    if (found) {
+      rangeNote = `The previous release ${prev.shortSha} already had these errors (${top.releases[prev.shortSha]}), so Culprit walked back to ${found.d.shortSha}, the last release with traffic (${found.requests} requests) and none of these errors${quietNote}.`;
+      lastGood = found.d;
+      window = logs.filter((l) => l.ts >= lastGood!.ts);
+      signatures = rank(groupErrors(window.filter(onRoute), alert.repo));
+    } else {
+      rangeNote = `The previous release ${prev.shortSha} already had these errors, and no earlier release had traffic without them${quietNote}; the range starts at ${prev.shortSha}.`;
+    }
   }
   const stats = releaseStats(logs.filter(onRoute));
   const upstream = window.filter((l) => l.upstream);
   const candidates = commitsBetween(alert.repo, lastGood?.sha, badDeploy.sha);
   const requests = window.filter((l) => onRoute(l) && l.status !== undefined);
-  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, requests, releaseNote };
+  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, requests, releaseNote, rangeNote };
 }
 
 function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
   const items: TimelineItem[] = [];
   const sig = ctx.signatures[0];
+  const reqs = (d: Deploy) => ctx.stats[d.shortSha]?.requests ?? 0;
   if (ctx.lastGood) {
-    const before = sig?.releases[ctx.lastGood.shortSha] ?? 0;
-    items.push({ ts: ctx.lastGood.ts, kind: 'deploy', title: `Deploy ${ctx.lastGood.shortSha} (previous release${before ? `, ${before} of these errors` : ', healthy'})`, ref: ctx.lastGood.sha });
+    const before = sig?.releases[ctx.lastGood.shortSha] ?? 0, n = reqs(ctx.lastGood);
+    items.push({ ts: ctx.lastGood.ts, kind: 'deploy', title: `Deploy ${ctx.lastGood.shortSha} (${ctx.rangeNote && !before ? 'last release with traffic and none of these errors' : 'previous release'}${before ? `, ${before} of these errors` : n ? `, ${n} requests, none of these errors` : ', no traffic recorded'})`, ref: ctx.lastGood.sha });
+  }
+  for (const d of ctx.deploys.filter((x) => ctx.lastGood && x.ts > ctx.lastGood.ts && x.ts < ctx.badDeploy.ts)) {
+    const errs = sig?.releases[d.shortSha] ?? 0;
+    items.push({ ts: d.ts, kind: 'deploy', title: `Deploy ${d.shortSha} (${errs ? `${errs} of these errors` : reqs(d) ? `${reqs(d)} requests, none of these errors` : 'no traffic recorded'})`, ref: d.sha });
   }
   for (const c of ctx.candidates) items.push({ ts: c.date, kind: 'commit', title: `${c.shortSha} ${c.subject}`, ref: c.sha, author: c.author.replace(/ <.*>/, '') });
   items.push({ ts: ctx.badDeploy.ts, kind: 'deploy', title: `Deploy ${ctx.badDeploy.shortSha}${ctx.releaseNote ? ' (latest deploy; the alert names an unknown release)' : ''}`, ref: ctx.badDeploy.sha });
@@ -383,6 +425,18 @@ function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
   }
   items.push({ ts: alert.ts, kind: 'alert', title: `Alert: ${alert.title}` });
   return items.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+}
+
+const ancestry = new Map<string, boolean>();
+/** Does the deploy at `deploySha` contain `commitSha`? */
+function containsCommit(repo: string, deploySha: string, commitSha: string): boolean {
+  const key = `${repo}\0${deploySha}\0${commitSha}`;
+  if (!ancestry.has(key)) {
+    let yes = false;
+    try { execFileSync('git', ['merge-base', '--is-ancestor', commitSha, deploySha], { cwd: repo, stdio: 'ignore' }); yes = true; } catch {}
+    ancestry.set(key, yes);
+  }
+  return ancestry.get(key)!;
 }
 
 const upFailed = (l: LogEvent) => Boolean(l.upstream?.error) || (l.upstream?.status ?? 0) >= 500;
@@ -453,11 +507,18 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
   switch (h.kind) {
     case 'code_change': {
       const c = ctx.candidates.find((x) => x.sha === h.suspectSha)!;
-      const elsewhere = Object.keys(sig.releases).filter((r) => r !== ctx.badDeploy.shortSha);
+      // Which recorded releases contain this commit, and which of them show the error.
+      const shipped = ctx.deploys.filter((d) => d.ts <= ctx.badDeploy.ts && containsCommit(ctx.repo, d.sha, c.sha));
+      const firstShip = shipped[0] ?? ctx.badDeploy;
+      const failing = Object.keys(sig.releases).map((r) => ctx.deploys.find((d) => d.shortSha === r)).filter((d): d is Deploy => Boolean(d));
+      const without = failing.filter((d) => !shipped.includes(d));
       if (before) ev({ kind: 'deploy', summary: `The same error already occurs on the previous release ${prev} (${before} times), before ${c.shortSha} shipped`, ref: ctx.lastGood!.sha, supports: false });
-      else if (elsewhere.length) ev({ kind: 'deploy', summary: `Errors also occur on releases without ${c.shortSha}: ${elsewhere.join(', ')}`, supports: false });
-      else ev({ kind: 'deploy', summary: `Errors appear only on release ${ctx.badDeploy.shortSha}${ctx.badDeploy.sha === c.sha ? ' (this commit)' : `, which first shipped ${c.shortSha}`}; ${prev ? `none on ${prev}` : 'no earlier release to compare'}`, ref: ctx.badDeploy.sha, supports: true });
-      if (sig.firstSeen < deployedAt) ev({ kind: 'log', summary: `The first ${sig.name} is at ${sig.firstSeen.slice(11, 19)}, ${secs(sig.firstSeen, deployedAt)}s before ${ctx.badDeploy.shortSha} was deployed`, supports: false });
+      else if (without.length) ev({ kind: 'deploy', summary: `The same error occurs on ${without.map((d) => `${d.shortSha} (${sig.releases[d.shortSha]} times)`).join(', ')}, which ${without.length === 1 ? 'does' : 'do'} not contain ${c.shortSha}`, ref: without[0].sha, supports: false });
+      else {
+        const on = failing.map((d) => d.shortSha);
+        ev({ kind: 'deploy', summary: `Errors appear only on ${on.length > 1 ? `releases ${on.join(', ')}, all of which contain` : `release ${on[0] ?? ctx.badDeploy.shortSha}, which`} ${firstShip.sha === c.sha ? 'this commit' : `${c.shortSha} (first shipped in ${firstShip.shortSha})`}; ${prev ? `none on ${prev}` : 'no earlier release to compare'}`, ref: firstShip.sha, supports: true });
+      }
+      if (sig.firstSeen < firstShip.ts) ev({ kind: 'log', summary: `The first ${sig.name} is at ${sig.firstSeen.slice(11, 19)}, ${secs(sig.firstSeen, firstShip.ts)}s before ${c.shortSha} first shipped (in ${firstShip.shortSha})`, supports: false });
       // The stack may not touch the changed file directly (e.g. a bad value computed upstream).
       // Ask: does the changed file feed a file in the stack trace?
       const overlap = c.files.filter((f) => sig.stackFiles.includes(f));

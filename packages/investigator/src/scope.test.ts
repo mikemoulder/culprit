@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkHypothesis, gather } from './investigate.js';
-import { makeRepo } from './testkit.js';
+import { makeEarlierRepo, makeRepo } from './testkit.js';
 import { CLAIM } from './claims.js';
 import type { Hypothesis, HypothesisKind } from './types.js';
 
@@ -70,4 +70,28 @@ test('the evidence window ends at evidenceUntil, not at the event time: a log li
   assert.ok(gather(early).signatures[0].count < gather(c.alert).signatures[0].count, 'without a separate window end the last error is lost');
   const fixed = gather({ ...early, evidenceUntil: new Date(Date.parse(lastError) + 1000).toISOString() });
   assert.equal(fixed.signatures[0].count, gather(c.alert).signatures[0].count);
+});
+
+test('a regression from one deploy earlier: the range walks back to the last release with traffic and none of these errors', () => {
+  const c = makeEarlierRepo();
+  const ctx = gather(c.alert);
+  assert.equal(ctx.lastGood?.sha, c.healthy);
+  assert.deepEqual(ctx.candidates.map((x) => x.sha), [c.bug, c.deploy]);
+  assert.match(ctx.rangeNote ?? '', /already had these errors/);
+  const h = hyp('code_change', c.bug);
+  checkHypothesis(h, ctx, ctx.signatures[0]);
+  assert.notEqual(h.status, 'eliminated', h.evidence.map((e) => e.summary).join('\n'));
+});
+
+test('a release with no traffic is skipped and never called healthy', () => {
+  const c = makeEarlierRepo({ quietRelease: true });
+  const ctx = gather(c.alert);
+  assert.equal(ctx.lastGood?.sha, c.healthy);
+  assert.match(ctx.rangeNote ?? '', new RegExp(`${c.quiet!.slice(0, 7)} had no traffic`));
+});
+
+test('the previous release is not walked past when a failing dependency explains its errors', () => {
+  const ctx = gather(makeRepo({ outage: true }).alert);
+  assert.equal(ctx.rangeNote, undefined);
+  assert.equal(ctx.candidates.length, 1);
 });

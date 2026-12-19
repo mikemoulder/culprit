@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test as plainTest } from 'node:test';
 import { buildPrTree } from './github.js';
-import { BUG, FIXED, REPRO, ROOT, fix, makeRepo, run } from './testkit.js';
+import { BUG, FIXED, REPRO, ROOT, fix, makeEarlierRepo, makeRepo, run } from './testkit.js';
 import { CLAIM } from './claims.js';
 import type { InvestigationEvent } from './types.js';
 
@@ -240,5 +240,12 @@ test('a live run titles every card by its check, keeps the model wording as prop
   assert.equal(input.status, 'supported');
   for (const h of report.hypotheses) if (h.status === 'confirmed') assert.equal(h.kind, 'code_change');
   assert.equal(report.hypotheses.find((h) => h.status === 'confirmed')!.suspectSha, c.bug);
+});
+
+test('a regression that shipped one deploy earlier is still found and proven', async () => {
+  const c = makeEarlierRepo();
+  const { report } = await run(c as any, { 'write fix': fix({ 'src/discounts.js': FIXED }) });
+  assert.equal(report.outcome.confirmedSha, c.bug, report.outcome.reasons.join('\n'));
+  assert.ok(report.timeline.some((t) => /already had these errors|walked back/i.test(t.title)) || report.outcome.reasons.some((r) => /already had these errors/.test(r)));
 });
 });

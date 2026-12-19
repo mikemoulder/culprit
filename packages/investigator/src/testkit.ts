@@ -135,3 +135,44 @@ export async function run(c: ReturnType<typeof makeRepo>, replies: Record<string
   return { report, events, llm };
 }
 
+
+/**
+ * A regression that shipped one deploy before the alerted release: deploys `healthy` (traffic, no
+ * errors) → `bugDeploy` (the bug; errors start) → `deploy` (a harmless change; errors continue).
+ * With quietRelease, an extra deploy with no traffic at all sits between healthy and bugDeploy.
+ */
+export function makeEarlierRepo(o: { quietRelease?: boolean } = {}) {
+  const dir = join(ROOT, `case${++n}`);
+  const repo = join(dir, 'shop');
+  mkdirSync(repo, { recursive: true });
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Sam Okafor', '-c', 'user.email=sam@example.com', ...a], { cwd: repo, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const write = (files: Record<string, string>) => { for (const [p, c] of Object.entries(files)) { mkdirSync(join(repo, p, '..'), { recursive: true }); writeFileSync(join(repo, p), c); } };
+  g('init', '-q', '-b', 'main');
+  write(FILES); g('add', '.'); g('commit', '-qm', 'Ember Goods 1.4');
+  const healthy = g('rev-parse', 'HEAD');
+  let quiet: string | undefined;
+  if (o.quietRelease) { write({ 'README.md': '# Ember Goods\n' }); g('add', '.'); g('commit', '-qm', 'docs: readme'); quiet = g('rev-parse', 'HEAD'); }
+  write({ 'src/discounts.js': BUG }); g('commit', '-qam', 'discounts: normalize codes from mobile clients');
+  const bug = g('rev-parse', 'HEAD');
+  write({ 'src/catalog.js': "export const items = { mug: 1200, beanie: 900 };\n" }); g('commit', '-qam', 'catalog: winter collection');
+  const deploy = g('rev-parse', 'HEAD');
+  const s7 = (s: string) => s.slice(0, 7);
+  const t = (sec: number) => new Date(Date.UTC(2026, 11, 19, 12, 0, sec)).toISOString();
+  const deploys = [{ ts: t(0), sha: healthy }, ...(quiet ? [{ ts: t(15), sha: quiet }] : []), { ts: t(30), sha: bug }, { ts: t(60), sha: deploy }];
+  writeFileSync(join(dir, 'deploys.jsonl'), deploys.map((d) => JSON.stringify({ ...d, shortSha: s7(d.sha), env: 'production' })).join('\n') + '\n');
+  const route = 'POST /checkout';
+  const stack = "TypeError: Cannot read properties of null (reading 'trim')\n    at normalize (/srv/shop/src/discounts.js:2:15)\n    at quote (/srv/shop/src/checkout.js:5:13)";
+  const logs: object[] = [];
+  for (let i = 0; i < 10; i++) logs.push({ ts: t(1 + i), level: 'info', event: 'request', release: s7(healthy), route, status: 200 });
+  for (const [from, rel] of [[31, bug], [61, deploy]] as const) for (let i = 0; i < 10; i++) {
+    const fail = i % 2 === 1;
+    logs.push({ ts: t(from + i), level: fail ? 'error' : 'info', event: 'request', release: s7(rel), route, status: fail ? 500 : 200, ...(fail ? { error: { name: 'TypeError', message: "Cannot read properties of null (reading 'trim')", stack } } : {}) });
+  }
+  writeFileSync(join(dir, 'logs.jsonl'), logs.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const alert: Alert = {
+    id: `alert_it${n}`, ts: t(80), service: 'ember-goods', env: 'production', severity: 'high', title: 'Checkout errors',
+    signal: { route, errorRate: 0.5, window: '1m', threshold: 0.05 }, release: s7(deploy),
+    repo, logFile: join(dir, 'logs.jsonl'), deploysFile: join(dir, 'deploys.jsonl'),
+  };
+  return { dir, repo, alert, healthy, quiet, bug, deploy };
+}

@@ -142,6 +142,8 @@ export interface Observations {
   fixNote?: string;
   /** Gaps in scope (e.g. an alert release with no deploy record): stated on every outcome, and they cap confidence. */
   caveats?: string[];
+  /** Facts about how the range was chosen: stated on every outcome, without changing confidence. */
+  notes?: string[];
   /** Without a confirmed cause: what was ruled out, the favoured explanation and what to check next. */
   context?: { reasons: string[]; leading?: Outcome['leading']; nextChecks?: string[] };
 }
@@ -150,7 +152,8 @@ const s7 = (sha?: string) => sha?.slice(0, 7) ?? '?';
 const ref = (r: TestRun): RunRef => ({ label: r.label, sha: r.sha, passed: r.passed, role: r.role! });
 
 export function decideOutcome(o: Observations): Outcome {
-  const out = decideCore(o);
+  const core = decideCore(o);
+  const out = o.notes?.length ? { ...core, reasons: [...core.reasons, ...o.notes] } : core;
   const caveats = o.caveats ?? [];
   const withContext = out.confirmedSha || !o.context ? out
     : { ...out, reasons: [...out.reasons, ...o.context.reasons], leading: o.context.leading, nextChecks: o.context.nextChecks };
