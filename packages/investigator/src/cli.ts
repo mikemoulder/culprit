@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { investigate } from './investigate.js';
+import { OUTCOME_LABEL } from './proof.js';
 import { readAlerts } from './sources.js';
 import type { InvestigationEvent } from './types.js';
 
@@ -56,11 +57,14 @@ if (!alert) {
 console.log(`${c.bold}Culprit${c.reset} investigating ${c.red}${alert.title}${c.reset} (${alert.id}, release ${alert.release})\n`);
 const report = await investigate(alert, print, { keepSandboxes: keep });
 
-console.log(`\n${c.bold}ROOT CAUSE${c.reset} (${report.confidence} confidence, ${(report.durationMs / 1000).toFixed(1)}s)`);
-console.log(report.rootCause);
-if (report.guiltySha) console.log(`\n${c.bold}Guilty commit:${c.reset} ${report.guiltySha.slice(0, 7)} ${report.guiltySubject}`);
-console.log(`${c.dim}${report.confidenceReason}${c.reset}`);
-if (report.fix) console.log(`\n${c.bold}Fix${c.reset} (${report.fix.verified ? c.green + 'verified' : c.red + 'unverified'}${c.reset}): ${report.fix.summary}\n${c.dim}${report.fix.diff}${c.reset}`);
+const o = report.outcome;
+const tone = o.status === 'verified_fix' || o.status === 'cause_confirmed' ? c.green : o.status === 'correlated' ? c.yellow : c.red;
+console.log(`\n${c.bold}${tone}${OUTCOME_LABEL[o.status].toUpperCase()}${c.reset} (cause confidence ${o.causeConfidence}, ${(report.durationMs / 1000).toFixed(1)}s)`);
+console.log(report.rootCause + (report.rootCauseDeterministic ? ` ${c.dim}(written from the recorded facts; the model was unavailable)${c.reset}` : ''));
+if (o.confirmedSha) console.log(`\n${c.bold}Confirmed cause:${c.reset} ${o.confirmedSha.slice(0, 7)} ${report.suspectSubject}`);
+else if (o.suspectedSha) console.log(`\n${c.bold}Suspected, not proven:${c.reset} ${o.suspectedSha.slice(0, 7)} ${report.suspectSubject}`);
+for (const r of o.reasons) console.log(`${c.dim}  - ${r}${c.reset}`);
+if (o.fixReadiness === 'verified' && report.fix) console.log(`\n${c.bold}Fix${c.reset} (${c.green}verified on a clean checkout${c.reset}, tree ${o.fixCheck?.treeHash.slice(0, 12)}): ${report.fix.summary}\n${c.dim}${report.fix.diff}${c.reset}`);
 const models = report.llmCalls.reduce<Record<string, number>>((m, x) => ((m[x.servedModel] = (m[x.servedModel] ?? 0) + 1), m), {});
 console.log(`\n${c.dim}Model calls via Nexus Auto: ${Object.entries(models).map(([k, v]) => `${k} ×${v}`).join(', ')}${c.reset}`);
 

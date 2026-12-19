@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { OUTCOME_LABEL } from './proof.js';
 import { git } from './sources.js';
 import type { Report } from './types.js';
 
@@ -24,11 +25,14 @@ export function githubToken(): string | null {
   try { return execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { return null; }
 }
 
-/** Why a PR cannot be opened for this report, or null when it can. */
+/** Why a PR cannot be opened for this report, or null when it can. Reads only the outcome. */
 export function prBlocker(repoPath: string, report?: Report): string | null {
   if (!report) return 'The investigation has not finished.';
-  if (!report.fix?.verified || !report.reproTest) return 'There is no verified fix to propose.';
+  const o = report.outcome;
+  if (!o || o.status !== 'verified_fix') return `Only a verified fix can become a PR. This case is "${o ? OUTCOME_LABEL[o.status] : 'unknown'}"${o?.reasons.at(-1) ? `: ${o.reasons.at(-1)}` : '.'}`;
+  if (!o.fixCheck?.treeHash || !report.fix || !report.reproTest) return 'The verified tree is missing from the report.';
   if (!report.deploySha) return 'The failing deploy is unknown.';
+  try { git(repoPath, ['cat-file', '-e', `${report.deploySha}^{commit}`]); } catch { return `The failing deploy ${report.deploySha.slice(0, 7)} is no longer in the local repository.`; }
   if (!githubRemote(repoPath)) return 'This repository has no GitHub remote named origin.';
   if (!githubToken()) return 'No GitHub token: set GITHUB_TOKEN or sign in with `gh auth login`.';
   return null;
@@ -45,36 +49,45 @@ async function api<T>(token: string, method: string, path: string, body?: unknow
 }
 
 export function prTitle(r: Report): string {
-  return `Fix regression from ${r.guiltySha!.slice(0, 7)}: ${r.guiltySubject}`.slice(0, 120);
+  return `Fix regression from ${r.outcome.confirmedSha!.slice(0, 7)}: ${r.suspectSubject}`.slice(0, 120);
 }
 
 export function prBody(r: Report): string {
+  const o = r.outcome;
   const short = (s?: string) => s?.slice(0, 7) ?? '';
+  const res = (passed: boolean) => (passed ? 'passes' : 'fails');
   const eliminated = r.hypotheses.filter((h) => h.status === 'eliminated');
   const proven = r.hypotheses.filter((h) => h.status === 'confirmed');
+  const p = o.proof!, f = o.fixCheck!;
   const lines = [
     `## Root cause`,
     '',
     r.rootCause,
     '',
-    `**Guilty commit:** ${short(r.guiltySha)} ${r.guiltySubject}${r.guiltyAuthor ? ` (${r.guiltyAuthor})` : ''}`,
-    `**Confidence:** ${r.confidence}. ${r.confidenceReason}`,
+    `**Confirmed cause:** ${short(o.confirmedSha)} ${r.suspectSubject}${r.suspectAuthor ? ` (${r.suspectAuthor})` : ''}`,
+    `**Cause confidence:** ${o.causeConfidence}. **Fix:** verified on a clean checkout.`,
     '',
     `## Proof`,
     '',
+    `Every row is a recorded run.`,
+    '',
     `| Check | Commit | Result |`,
     `|---|---|---|`,
-    `| Reproducing test on the guilty commit | ${short(r.guiltySha)} | fails |`,
-    `| Reproducing test on its parent | ${short(r.parentSha)} | passes |`,
-    `| Reproducing test with this fix | ${short(r.deploySha)} | passes |`,
-    `| Existing test suite with this fix | ${short(r.deploySha)} | passes |`,
+    `| Reproducing test on the parent | ${short(p.parent.sha)} | ${res(p.parent.passed)} |`,
+    `| Reproducing test on the confirmed commit | ${short(p.suspect.sha)} | ${res(p.suspect.passed)} |`,
+    ...(p.deploy.sha !== p.suspect.sha ? [`| Reproducing test on the failing deploy | ${short(p.deploy.sha)} | ${res(p.deploy.passed)} |`] : []),
+    `| Existing suite on the failing deploy (baseline, ${f.baselineTests} tests) | ${short(f.baseline.sha)} | ${res(f.baseline.passed)} |`,
+    `| Reproducing test with this patch, clean checkout | ${short(f.repro.sha)} | ${res(f.repro.passed)} |`,
+    `| Existing suite with this patch, clean checkout (${f.suiteTests} tests) | ${short(f.suite.sha)} | ${res(f.suite.passed)} |`,
     '',
-    `The reproducing test is added in \`${r.reproTest!.path}\` so this regression stays caught.`,
+    `Why the failure counts: ${p.relevanceDetail}.`,
+    '',
+    `The reproducing test is added in \`${r.reproTest!.path}\` so this regression stays caught. This commit's tree is \`${f.treeHash}\`, the same tree that was verified.`,
     '',
     `## How the cause was found`,
     '',
     ...proven.flatMap((h) => [`- **Proven:** ${h.title}`, ...h.evidence.map((e) => `  - ${e.supports ? '+' : '-'} ${e.summary}`)]),
-    ...eliminated.flatMap((h) => [`- **Eliminated:** ${h.title}`, ...h.evidence.filter((e) => !e.supports).map((e) => `  - ${e.summary}`)]),
+    ...eliminated.flatMap((h) => [`- **Ruled out:** ${h.title}`, ...h.evidence.filter((e) => !e.supports).map((e) => `  - ${e.summary}`)]),
     '',
     `<details><summary>Timeline</summary>`,
     '',
@@ -92,12 +105,27 @@ export function prBody(r: Report): string {
   return lines.join('\n');
 }
 
+/**
+ * Builds the PR tree in `dir` (a fresh worktree at the deploy): the exported patch plus the repro
+ * test, staged. Returns the tree hash, which must equal the verified one.
+ */
+export function buildPrTree(dir: string, r: Report): string {
+  const patch = join(dir, '.culprit-fix.patch');
+  writeFileSync(patch, r.fix!.diff.endsWith('\n') ? r.fix!.diff : r.fix!.diff + '\n');
+  try { git(dir, ['apply', '--index', '--whitespace=nowarn', patch]); } finally { rmSync(patch, { force: true }); }
+  mkdirSync(dirname(join(dir, r.reproTest!.path)), { recursive: true });
+  writeFileSync(join(dir, r.reproTest!.path), r.reproTest!.code);
+  git(dir, ['add', '--', r.reproTest!.path]);
+  return git(dir, ['write-tree']);
+}
+
 export async function openFixPr(repoPath: string, r: Report, workRoot: string): Promise<PrResult> {
   const blocker = prBlocker(repoPath, r);
   if (blocker) throw new Error(blocker);
   const gh = githubRemote(repoPath)!;
   const token = githubToken()!;
-  const branch = `culprit/fix-${r.guiltySha!.slice(0, 7)}-${r.alertId.replace(/^alert_/, '')}`;
+  const expected = r.outcome.fixCheck!.treeHash;
+  const branch = `culprit/fix-${r.outcome.confirmedSha!.slice(0, 7)}-${r.alertId.replace(/^alert_/, '')}`;
 
   const existing = await api<{ html_url: string; number: number }[]>(token, 'GET', `/repos/${gh.owner}/${gh.name}/pulls?state=open&head=${gh.owner}:${encodeURIComponent(branch)}`);
   if (existing[0]) return { url: existing[0].html_url, number: existing[0].number, branch, created: false };
@@ -108,15 +136,12 @@ export async function openFixPr(repoPath: string, r: Report, workRoot: string): 
   mkdirSync(dirname(dir), { recursive: true });
   git(repoPath, ['worktree', 'add', '-B', branch, dir, r.deploySha!]);
   try {
-    const patch = join(dir, '.culprit-fix.patch');
-    writeFileSync(patch, r.fix!.diff.endsWith('\n') ? r.fix!.diff : r.fix!.diff + '\n');
-    git(dir, ['apply', '--index', patch]);
-    rmSync(patch);
-    mkdirSync(dirname(join(dir, r.reproTest!.path)), { recursive: true });
-    writeFileSync(join(dir, r.reproTest!.path), r.reproTest!.code);
-    git(dir, ['add', r.reproTest!.path]);
+    const tree = buildPrTree(dir, r);
+    if (tree !== expected) throw new Error(`Refusing to open the PR: its tree ${tree.slice(0, 12)} differs from the verified tree ${expected.slice(0, 12)}.`);
     git(dir, ['-c', 'user.name=Culprit', '-c', 'user.email=culprit-bot@users.noreply.github.com', 'commit', '-q', '-m',
-      `${prTitle(r)}\n\n${r.rootCause}\n\nAdds ${r.reproTest!.path}, which fails on ${r.guiltySha!.slice(0, 7)} and passes with this fix.`]);
+      `${prTitle(r)}\n\n${r.rootCause}\n\nAdds ${r.reproTest!.path}, which fails on ${r.outcome.confirmedSha!.slice(0, 7)} and passes with this fix.`]);
+    const committed = git(dir, ['rev-parse', 'HEAD^{tree}']);
+    if (committed !== expected) throw new Error(`Refusing to push: the commit tree ${committed.slice(0, 12)} differs from the verified tree ${expected.slice(0, 12)}.`);
     // The token is passed per command, never written to git config.
     const auth = Buffer.from(`x-access-token:${token}`).toString('base64');
     git(dir, ['-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}`, 'push', '--force', 'origin', `HEAD:refs/heads/${branch}`]);
