@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { InputError, investigate, writeCaseFile } from './api.js';
+import { buildDemo } from './demo.js';
 import { EXIT, checkInputs, exitCodeFor, parseCommandLine, type CheckedInput, type InputProblem } from './inputs.js';
 import { summaryLabel } from './github.js';
 import { OUTCOME_LABEL } from './proof.js';
@@ -13,6 +14,7 @@ const HELP = `culprit: find the commit that broke a Node.js service, prove it wi
 
 Usage
   culprit investigate --logs <file> --deploys <file> --title <text> [options] -- <test command>
+  culprit demo        run one made-up incident in a temp folder, to see what Culprit does
 
   culprit investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" -- npm test
 
@@ -52,6 +54,9 @@ Safety
   private clone in the system temp folder, and your working tree, branch and index do not change.
 `;
 
+/** Quote for a POSIX shell only when needed, so the printed command can be pasted. */
+const quoteArg = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
+
 function version(): string {
   try { return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version; } catch { return 'unknown'; }
 }
@@ -84,14 +89,22 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(HELP);
     return 0;
   }
-  if (cl.command === 'demo') { process.stderr.write('error: culprit demo is not part of this version.\n'); return EXIT.badInput; }
+  if (cl.command === 'demo') {
+    const given = Object.keys(cl.input).filter((x) => x !== 'test' || cl.input.test?.length);
+    if (given.length) cl.errors.push(`culprit demo makes its own repository and evidence; it takes only --out, --json, --check and --allow-unsandboxed (got ${given.map((x) => (x === 'test' ? 'a test command' : `--${x}`)).join(', ')})`);
+  }
   if (cl.errors.length) { process.stderr.write(cl.errors.map((e) => `error: ${e}\n`).join('') + 'Run culprit --help for usage.\n'); return EXIT.badInput; }
 
   const out = cl.json ? process.stderr : process.stdout;
   const color = out.isTTY && !process.env.NO_COLOR;
   const k = (code: string) => (s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const dim = k('2'), bold = k('1'), red = k('31'), green = k('32'), yellow = k('33');
-  const input = { ...cl.input, test: cl.input.test ?? [] } as Parameters<typeof investigate>[0];
+  let input = { ...cl.input, test: cl.input.test ?? [] } as Parameters<typeof investigate>[0];
+  if (cl.command === 'demo') {
+    const demo = buildDemo();
+    input = demo.input;
+    out.write(`Demo: a small made-up shop with a bug planted in its last deploy. Its repository, logs and deploy\nrecords are in ${demo.dir} (yours to inspect or delete). The investigation below is real.\n\n`);
+  }
 
   const checked = checkInputs(input, { allowUnsandboxed: cl.allowUnsandboxed, requireKey: !cl.check });
   if (!checked.ok) { printProblems(checked.problems, [], process.stderr); return EXIT.badInput; }
@@ -152,8 +165,8 @@ async function main(argv: string[]): Promise<number> {
   if (o.nextChecks?.length) out.write(`\n${bold('Next checks')}\n${o.nextChecks.map((x) => `  - ${x}`).join('\n')}\n`);
   if (r.fix) out.write(`\n${bold('Fix')} ${o.fixReadiness === 'verified' ? green('(passes the repro test and the full suite on a clean checkout)') : yellow('(not verified)')}: ${r.fix.summary}\n  files: ${r.fix.files.join(', ')}\n`);
   out.write(`\n${dim(`${summaryLabel(r)}:`)} ${r.rootCause}\n`);
-  const verify = `${join(dir, 'verify.sh')}${o.confirmedSha ? '' : ' <your log file>'}`;
-  out.write(`\nCase file: ${dir}\n  check it without Culprit, from inside your repository: ${verify}\n`);
+  const verify = `cd ${quoteArg(checked.repo!)} && ${quoteArg(join(dir, 'verify.sh'))}${o.confirmedSha ? '' : ` ${quoteArg(resolve(input.logs))}`}`;
+  out.write(`\nCase file: ${dir}\n  check it without Culprit: ${verify}\n`);
   if (cl.json) process.stdout.write(JSON.stringify(r, null, 2) + '\n');
   return exitCodeFor(o.status, stopped);
 }

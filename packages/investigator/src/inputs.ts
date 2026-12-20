@@ -288,7 +288,7 @@ export function parseCommandLine(argv: string[]): CommandLine {
   const [first, ...rest] = head;
   if (!first || first === 'help' || first === '--help' || first === '-h') return cl;
   if (first === '--version' || first === '-v' || first === 'version') return { ...cl, command: 'version' };
-  if (first !== 'investigate' && first !== 'demo') { cl.errors.push(`unknown command "${first}"; use "culprit investigate" or "culprit --help"`); return cl; }
+  if (first !== 'investigate' && first !== 'demo') { cl.errors.push(`unknown command "${first}"; use "culprit investigate", "culprit demo" or "culprit --help"`); return cl; }
   cl.command = first;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];

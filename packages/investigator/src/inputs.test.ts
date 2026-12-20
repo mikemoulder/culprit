@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { buildDemo } from './demo.js';
 import { EXIT, checkInputs, exitCodeFor, parseCommandLine, type CaseInput } from './inputs.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -67,7 +68,7 @@ test('command line: help, version and unknown commands', () => {
   assert.equal(parseCommandLine(['--help']).command, 'help');
   assert.equal(parseCommandLine(['investigate', '-h']).command, 'help');
   assert.equal(parseCommandLine(['--version']).command, 'version');
-  assert.deepEqual(parseCommandLine(['bisect']).errors, ['unknown command "bisect"; use "culprit investigate" or "culprit --help"']);
+  assert.deepEqual(parseCommandLine(['bisect']).errors, ['unknown command "bisect"; use "culprit investigate", "culprit demo" or "culprit --help"']);
 });
 
 test('exit codes: 0 proven, 3 not proven, 1 stopped early', () => {
@@ -173,4 +174,17 @@ test('the command: sandbox refusal exits 2; --check passes once allowed', () => 
   const ok = cli([...args.slice(0, -3), '--allow-unsandboxed', '--', 'git', '--version'], { CULPRIT_SANDBOX: 'env' });
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /^Inputs OK/);
+});
+
+test('the demo builds a repository and evidence that pass the input checks', () => {
+  const d = buildDemo(new Date('2026-12-20T12:00:00Z'));
+  made.push(d.dir);
+  const c = checkInputs(d.input, opts);
+  assert.deepEqual(messages(c), []);
+  assert.equal(c.candidates, 2);
+  assert.equal(c.route, 'POST /checkout');
+  assert.equal(c.serverErrors, 24);
+  assert.match(c.logs.find((l) => l.error)!.error!.stack!, /^TypeError: Cannot read properties of null \(reading 'trim'\)\n {4}at applyCoupon \(file:\/\/\/srv\/shop\/src\/coupons\.js:5:\d+\)\n {4}at cartTotal \(file:\/\/\/srv\/shop\/src\/cart\.js:9:\d+\)$/);
+  const r = spawnSync('npm', ['test', '--silent'], { cwd: d.input.repo, encoding: 'utf8' });
+  assert.equal(r.status, 0, 'the existing suite passes on the bad deploy: the bug is the gap');
 });

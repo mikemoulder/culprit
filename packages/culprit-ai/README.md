@@ -6,6 +6,8 @@ Finds the commit that broke a Node.js service and proves it: Culprit writes a te
 npx culprit investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" -- npm test
 ```
 
+To see it work first, `npx culprit demo` builds a small made-up shop with a bug planted in its last deploy, in a temp folder, and investigates it for real (it needs the key and bubblewrap too).
+
 Run it inside the service's git repository (or pass `--repo`). The test command goes after `--` and is run without a shell. `--check` checks the inputs and stops before any model call. `--json` prints only the report on stdout. Every run writes a case file (postmortem, proof runs, repro test, patch, and a `verify.sh` that checks the result with git and Node only) and prints where it is. `culprit --help` lists every option.
 
 ## Inputs (JSON lines)
