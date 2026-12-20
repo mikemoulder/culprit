@@ -121,6 +121,15 @@ export interface ImportReach {
   /** Why the graph is incomplete; empty when every import resolved within the bound. */
   unresolved: string[];
   depth: number;
+  /** File → the file whose import first reached it (absent for the stack files themselves). */
+  via: Map<string, string>;
+}
+
+/** The import chain from a stack file to `file`, as importReach found it: [stack file, ..., file]. */
+export function importChain(r: ImportReach, file: string): string[] {
+  const chain = [file];
+  for (let f = r.via.get(file); f !== undefined && chain.length <= r.reach.size; f = r.via.get(f)) chain.unshift(f);
+  return chain;
 }
 
 /**
@@ -133,6 +142,7 @@ export function importReach(read: (p: string) => string | null, tracked: string[
   const all = new Set(tracked);
   const reach = new Map<string, number>(roots.map((r) => [r, 0]));
   const unresolved: string[] = [];
+  const via = new Map<string, string>();
   let frontier = [...roots];
   let depth = 0;
   while (frontier.length && depth < maxDepth) {
@@ -157,8 +167,9 @@ export function importReach(read: (p: string) => string | null, tracked: string[
         }
         if (!reach.has(target)) {
           reach.set(target, depth + 1);
+          via.set(target, f);
           next.push(target);
-          if (reach.size >= maxFiles) { unresolved.push(`more than ${maxFiles} files are imported`); return { reach, unresolved, depth: depth + 1 }; }
+          if (reach.size >= maxFiles) { unresolved.push(`more than ${maxFiles} files are imported`); return { reach, unresolved, depth: depth + 1, via }; }
         }
       }
     }
@@ -167,7 +178,7 @@ export function importReach(read: (p: string) => string | null, tracked: string[
   }
   // The files at the bound were reached but not read: the graph is incomplete only if they import more.
   if (frontier.some((f) => { const src = CODE_FILE.test(f) ? read(f) : ''; if (src === null) return true; const sp = specifiers(src); return sp.dynamic || sp.specs.some((x) => x.startsWith('.') || x.startsWith('#') || /^[@~]\//.test(x)); })) unresolved.push(`imports go deeper than ${maxDepth} levels`);
-  return { reach, unresolved, depth };
+  return { reach, unresolved, depth, via };
 }
 
 /** Names of the packages in this repository (from every tracked package.json), for workspace imports. */

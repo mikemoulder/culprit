@@ -1,6 +1,6 @@
 {
   "name": "culprit-ai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Find the commit that broke a Node.js service, prove it with a test that fails on that commit and passes on its parent, and check a fix against your whole suite.",
   "type": "module",
   "license": "MIT",

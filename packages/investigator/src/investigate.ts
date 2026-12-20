@@ -8,7 +8,8 @@ import { stackFunctions, whyCiMissed } from './ci.js';
 import { applyEdits, checkFixPaths, fixAllowlist, isProductionSource, parseEdits } from './patch.js';
 import { OUTCOME_LABEL, clearedBecause, countTests, decideOutcome, failureRelevance, isBrokenTest, messageCore, passedTests, type ProductionError } from './proof.js';
 import { Sandbox, summarizeRun } from './sandbox.js';
-import { importReach, isDocFile, pathGap, workspaceNames, type StackPath } from './codepath.js';
+import { importChain, importReach, isDocFile, pathGap, workspaceNames, type StackPath } from './codepath.js';
+import { plural } from './terminal.js';
 import { isTestPath } from './patch.js';
 import { commitsBetween, fileAt, git, groupErrors, parentOf, readDeploys, readLogs, releaseStats } from './sources.js';
 import type { Alert, Commit, Deploy, Emit, ErrorSignature, Evidence, Hypothesis, HypothesisKind, LogEvent, Outcome, Report, RunRole, TestRun, TimelineItem } from './types.js';
@@ -87,7 +88,7 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
 
   try {
     // 1. Gather ------------------------------------------------------------------
-    ctx = await step('gather', () => gather(alert), (c) => `${c.signatures.reduce((n, s) => n + s.count, 0)} errors in ${c.signatures.length} group(s), ${c.candidates.length} commit(s) since the previous deploy ${c.lastGood?.shortSha ?? '(none)'}`);
+    ctx = await step('gather', () => gather(alert), (c) => `${plural(c.signatures.reduce((n, s) => n + s.count, 0), 'error')} in ${plural(c.signatures.length, 'group')}, ${plural(c.candidates.length, 'commit')} since the previous deploy ${c.lastGood?.shortSha ?? '(none)'}`);
     const c = ctx;
     if (opts.archiveDir) {
       const err = archiveRevision(repo, opts.archiveDir, alert.id, c.badDeploy.sha);
@@ -588,7 +589,7 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
       }
       ev(best
         ? { kind: 'log', summary: `${best.f === failing.length ? 'All' : best.f + ' of'} ${failing.length} failing requests had ${best.k} = ${best.v}; ${best.o} of ${ok.length} succeeding requests did. This says which requests trigger the failure, not why they fail`, supports: true }
-        : { kind: 'log', summary: `No input value separates the ${failing.length} failing requests from the ${ok.length} succeeding ones`, supports: false });
+        : { kind: 'log', summary: noSingleValue(failing, ok), supports: false });
       break;
     }
     case 'infrastructure': {
@@ -630,18 +631,40 @@ function stackPathOf(sig: ErrorSignature): Omit<StackPath, 'files'> {
  * known: every app frame mapped to one source file, every import resolved, and every changed file is code
  * the import graph can see. Anything less is unknown, never evidence against.
  */
+/**
+ * The sentence for an input check that found no single separating value. The check judges single
+ * values only; when a small set of values of one field separates the requests, it is reported as a
+ * pattern, not counted as evidence.
+ */
+export function noSingleValue(failing: LogEvent[], ok: LogEvent[]): string {
+  const keys = [...new Set(failing.flatMap((l) => Object.keys(l.input ?? {})))];
+  const base = `No single value of a logged input field (${keys.slice(0, 5).join(', ')}${keys.length > 5 ? ', …' : ''}) separates the ${failing.length} failing requests from the ${ok.length} succeeding ones`;
+  let best: { k: string; values: string[]; f: number; o: number } | undefined;
+  for (const k of keys) {
+    const values = [...new Set(failing.map((l) => l.input![k]).filter((x): x is string => typeof x === 'string'))].sort();
+    if (values.length < 2 || values.length > 5) continue;
+    const f = failing.filter((l) => values.includes(l.input![k] as string)).length;
+    const o = ok.filter((l) => values.includes(l.input![k] as string)).length;
+    if (f / failing.length >= 0.9 && o / ok.length <= 0.1 && (!best || f / failing.length - o / ok.length > best.f / failing.length - best.o / ok.length)) best = { k, values, f, o };
+  }
+  return best
+    ? `${base}; together the values ${best.values.join(', ')} of ${best.k} do (${best.f} of ${failing.length} failing, ${best.o} of ${ok.length} succeeding), but only single values are judged`
+    : base;
+}
+
 function onPathEvidence(c: Commit, ctx: Context, sig: ErrorSignature): Evidence[] {
   const out: Evidence[] = [];
   const read = (p: string) => fileAt(ctx.repo, ctx.badDeploy.sha, p);
   const docsOnly = c.files.length > 0 && c.files.every((f) => isDocFile(f) || isTestPath(f));
   const overlap = c.files.filter((f) => sig.stackFiles.includes(f));
-  if (overlap.length) return [{ kind: 'diff', summary: `Changed ${overlap.join(', ')}, which is in the failing stack trace`, ref: c.sha, supports: true }];
+  if (overlap.length) return [{ kind: 'diff', summary: `Changed ${overlap.join(', ')}, which ${overlap.length === 1 ? 'is' : 'are'} in the failing stack trace`, ref: c.sha, supports: true }];
   const path = stackPathOf(sig);
   const graph = sig.stackFiles.length ? importReach(read, ctx.tracked, sig.stackFiles, workspaceNames(read, ctx.tracked)) : undefined;
   const reached = graph ? c.files.filter((f) => graph.reach.has(f)) : [];
   if (reached.length) {
-    const d = Math.min(...reached.map((f) => graph!.reach.get(f)!));
-    out.push({ kind: 'diff', summary: `Changed ${reached.join(', ')}, which the failing code path imports${d > 1 ? ` (through ${d - 1} other file${d === 2 ? '' : 's'})` : ''} (${sig.stackFiles.slice(0, 2).join(' → ')})`, ref: c.sha, supports: true });
+    // Name the import chain that was found, for the changed file closest to the stack.
+    const nearest = reached.reduce((a, b) => (graph!.reach.get(b)! < graph!.reach.get(a)! ? b : a));
+    out.push({ kind: 'diff', summary: `Changed ${reached.join(', ')}, which the failing code path imports (${importChain(graph!, nearest).join(' → ')})`, ref: c.sha, supports: true });
   } else {
     const gap = sig.stackFiles.length ? pathGap({ files: sig.stackFiles, ...path }) : pathGap({ files: [], ...path, complete: false });
     const runtime = c.files.filter((f) => !SOURCE_FILE.test(f) && !isDocFile(f) && !isTestPath(f));

@@ -20,6 +20,8 @@ interface Shape {
   innocent: Record<string, string>;
   /** A change to a file the failing path imports (should be supported, never cleared). */
   imported?: Record<string, string>;
+  /** The import chain the evidence for `imported` must name, stack file first. */
+  chain?: string;
   /** The stack as production logs it; undefined for an error logged without one. */
   stack?: string;
   /** Is the evidence about the path complete, so the innocent commit can be cleared? */
@@ -67,6 +69,7 @@ const SHAPES: Shape[] = [
     files: { 'package.json': '{"name":"booking","scripts":{"test":"node --test spec/"}}\n', 'lib/quote.js': CJS_QUOTE, 'lib/rooms.js': "module.exports = { ROOMS: { std: { rate: 8000 } } };\n", 'lib/report.js': "module.exports = { report: () => 'ok' };\n", 'lib/server.js': "const { quote } = require('./quote');\nmodule.exports = (req) => quote(req);\n" },
     guilty: { 'lib/quote.js': CJS_BAD },
     imported: { 'lib/rooms.js': "module.exports = { ROOMS: { std: { rate: 8000, name: 'Standard' } } };\n" },
+    chain: 'lib/quote.js → lib/rooms.js',
     innocent: { 'lib/report.js': "module.exports = { report: () => 'fine' };\n" },
     stack: "TypeError: Cannot read properties of undefined (reading '12')\n    at quote (/srv/app/lib/quote.js:6:29)\n    at module.exports (/srv/app/lib/server.js:2:27)\n    at Layer.handle (/srv/app/node_modules/express/lib/router/layer.js:95:5)",
     clearable: true,
@@ -84,6 +87,7 @@ const SHAPES: Shape[] = [
     files: { 'package.json': '{"name":"shop","type":"module"}\n', 'src/checkout.js': "import { normalize } from './discounts.js';\nexport * from './totals.js';\nexport const quote = (c) => normalize(c);\n", 'src/discounts.js': "export const normalize = (c) => (c ?? '').trim();\n", 'src/totals.js': "import './polyfill.js';\nexport const total = 1;\n", 'src/polyfill.js': "globalThis.x = 1;\n", 'src/admin.js': "export const admin = 1;\n" },
     guilty: { 'src/discounts.js': "export const normalize = (c) => c.trim();\n" },
     imported: { 'src/polyfill.js': "globalThis.x = 2;\n" },
+    chain: 'src/checkout.js → src/totals.js → src/polyfill.js',
     innocent: { 'src/admin.js': "export const admin = 2;\n" },
     stack: "TypeError: Cannot read properties of undefined (reading '12')\n    at normalize (file:///srv/shop/src/discounts.js:1:33)\n    at quote (file:///srv/shop/src/checkout.js:3:31)",
     clearable: true,
@@ -132,10 +136,15 @@ for (const s of SHAPES) {
     checkHypothesis(innocent, ctx, sig);
     const show = (h: Hypothesis) => `${h.status}: ${h.evidence.map((e) => `${e.unknown ? '?' : e.supports ? '+' : '-'} ${e.summary}`).join(' | ')}`;
     assert.notEqual(guilty.status, 'eliminated', `the guilty commit was cleared: ${show(guilty)}`);
+    const onStack = guilty.evidence.find((e) => /in the failing stack trace/.test(e.summary));
+    if (onStack) assert.match(onStack.summary, /^Changed [^,]+, which is in the failing stack trace$/);
     if (c.imported) {
       const imported = hyp(c.imported);
       checkHypothesis(imported, ctx, sig);
       assert.equal(imported.status, 'supported', `a change to an imported file: ${show(imported)}`);
+      // The evidence names the import chain that was found, never the stack files in its place.
+      const via = imported.evidence.find((e) => /failing code path imports/.test(e.summary));
+      assert.equal(via?.summary, `Changed ${Object.keys(s.imported!)[0]}, which the failing code path imports (${s.chain})`, show(imported));
     }
     if (s.clearable) {
       assert.equal(sig.path?.complete, true, JSON.stringify(sig.path));

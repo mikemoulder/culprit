@@ -57,7 +57,7 @@ writeCaseFile('./case', result.caseFile);
 
 ## Limits
 
-Node.js services, tested on Linux. It runs on your machine; it is not a hosted service. Version 0.1.0.
+Node.js services, tested on Linux. It runs on your machine; it is not a hosted service. Version 0.1.1.
 
 - **Project shapes the tests cover:** CommonJS or ES modules; code in `lib/`, `src/` or the repository root; monorepos with `packages/<name>/src` deployed under another folder. Stack frames are matched to the files tracked at the failing release by the longest path suffix, so the deployed folder does not have to match the repository.
 - **Ends as unknown, never as a cleared commit:** a stack in built output (`dist/`) without source maps, two files with the same name deployed flat, or an error logged without a stack. Culprit says the failing path cannot be mapped and tells you what to log.

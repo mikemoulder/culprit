@@ -8,6 +8,7 @@ import { buildDemo } from './demo.js';
 import { EXIT, checkInputs, exitCodeFor, parseCommandLine, type CheckedInput, type InputProblem } from './inputs.js';
 import { summaryLabel } from './github.js';
 import { OUTCOME_LABEL } from './proof.js';
+import { finalLine, modelsLine, plural } from './terminal.js';
 import type { InvestigationEvent, Report } from './types.js';
 
 const HELP = `culprit: find the commit that broke a Node.js service, prove it with a test, and check a fix.
@@ -73,8 +74,8 @@ function summarizeCheck(c: CheckedInput): string[] {
   return [
     `repository   ${c.repo}`,
     `release      ${rd.shortSha} (deployed ${rd.ts})${c.previousDeploy ? `, previous deploy ${c.previousDeploy.shortSha}` : ''}`,
-    `suspects     ${c.candidates ?? '?'} commit(s)`,
-    `logs         ${c.logs.length} lines, ${c.serverErrors} server error(s)${c.route ? ` on ${c.route}` : ''}`,
+    `suspects     ${c.candidates === undefined ? '? commits' : plural(c.candidates, 'commit')}`,
+    `logs         ${plural(c.logs.length, 'line')}, ${plural(c.serverErrors, 'server error')}${c.route ? ` on ${c.route}` : ''}`,
     `incident at  ${c.at}`,
     `sandbox      ${c.sandbox === 'bwrap' ? 'bubblewrap' : 'NONE (--allow-unsandboxed)'}`,
     `model key    ${c.key ? `found (${c.key})` : 'not needed for --check'}`,
@@ -130,7 +131,7 @@ async function main(argv: string[]): Promise<number> {
 
   const t0 = performance.now();
   const clock = () => dim(`${((performance.now() - t0) / 1000).toFixed(1).padStart(5)}s`);
-  out.write(`${bold('Culprit')} investigating ${bold(input.title)} (release ${checked.releaseDeploy!.shortSha}, ${checked.candidates ?? '?'} suspect commit(s))\n`);
+  out.write(`${bold('Culprit')} investigating ${bold(input.title)} (release ${checked.releaseDeploy!.shortSha}, ${checked.candidates === undefined ? '? suspect commits' : plural(checked.candidates, 'suspect commit')})\n`);
   const progress = (e: InvestigationEvent) => {
     if (e.type === 'step' && e.status !== 'running') out.write(`${clock()} ${e.status === 'done' ? '✓' : e.status === 'skipped' ? '–' : red('✗')} ${e.step}${e.detail ? dim(` ${e.detail}`) : ''}\n`);
     else if (e.type === 'step') out.write(`${clock()} ▶ ${e.step}\n`);
@@ -167,6 +168,10 @@ async function main(argv: string[]): Promise<number> {
   out.write(`\n${dim(`${summaryLabel(r)}:`)} ${r.rootCause}\n`);
   const verify = `cd ${quoteArg(checked.repo!)} && ${quoteArg(join(dir, 'verify.sh'))}${o.confirmedSha ? '' : ` ${quoteArg(resolve(input.logs))}`}`;
   out.write(`\nCase file: ${dir}\n  check it without Culprit: ${verify}\n`);
+  // The last lines on screen: which models served the run, the outcome in one line, and the case file.
+  const models = modelsLine(r.llmCalls ?? [], r.durationMs);
+  if (models) out.write(`\n${models}\n`);
+  out.write(`\n${bold(tone(finalLine(r)))}\n${dir}\n`);
   if (cl.json) process.stdout.write(JSON.stringify(r, null, 2) + '\n');
   return exitCodeFor(o.status, stopped);
 }
