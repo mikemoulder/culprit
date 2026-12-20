@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { safeRelPath } from './patch.js';
 import { git } from './sources.js';
@@ -23,7 +23,7 @@ export class Sandbox {
   private trees = new Map<string, string>();
   private home: string;
   readonly isolation: 'bwrap' | 'env';
-  constructor(private repo: string, private root: string, private opts: { timeoutMs?: number; suiteTimeoutMs?: number; suiteCommand?: string[] } = {}) {
+  constructor(private repo: string, private root: string, private opts: { timeoutMs?: number; suiteTimeoutMs?: number; suiteCommand?: string[]; dependencies?: string } = {}) {
     mkdirSync(root, { recursive: true });
     this.home = mkdtempSync(join(root, 'home-'));
     this.isolation = bwrapWorks() ? 'bwrap' : 'env';
@@ -36,6 +36,9 @@ export class Sandbox {
     const dir = join(this.root, `${label}-${sha.slice(0, 7)}`);
     if (existsSync(dir)) this.remove(dir);
     git(this.repo, ['worktree', 'add', '--detach', '--force', dir, sha]);
+    // Installed dependencies are not in git. When given, every checkout reads the same folder (read-only in bwrap).
+    const deps = this.opts.dependencies;
+    if (deps && existsSync(deps) && !existsSync(join(dir, 'node_modules'))) symlinkSync(deps, join(dir, 'node_modules'), 'dir');
     this.trees.set(key, dir);
     return dir;
   }
@@ -63,7 +66,7 @@ export class Sandbox {
       HOME: home, TMPDIR: bw ? '/tmp' : this.home, LANG: 'C.UTF-8',
       NODE_ENV: 'test', LOG_FILE: '', CI: '1', NO_COLOR: '1', npm_config_update_notifier: 'false',
     };
-    const [file, args] = bw ? ['bwrap', [...bwrapArgs(dir), '--', ...cmd]] : [cmd[0], cmd.slice(1)];
+    const [file, args] = bw ? ['bwrap', [...bwrapArgs(dir, this.opts.dependencies), '--', ...cmd]] : [cmd[0], cmd.slice(1)];
     return new Promise((done) => {
       let output = '';
       let settled = false, timedOut = false;
@@ -141,9 +144,10 @@ function killGroup(pid?: number) {
   try { process.kill(-pid, 'SIGKILL'); } catch {}
 }
 
-function bwrapArgs(dir: string): string[] {
+function bwrapArgs(dir: string, deps?: string): string[] {
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/home'];
   if (existsSync('/root')) args.push('--tmpfs', '/root');
+  if (deps && existsSync(deps)) args.push('--ro-bind', deps, deps);
   // Keep node reachable if it is installed under a hidden directory (nvm and friends).
   const nodeRoot = dirname(dirname(process.execPath));
   if (/^\/(home|root|tmp)\//.test(nodeRoot)) args.push('--ro-bind', nodeRoot, nodeRoot);

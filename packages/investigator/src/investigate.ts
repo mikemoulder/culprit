@@ -25,6 +25,10 @@ export interface InvestigateOptions {
   archiveDir?: string;
   /** Override every hedge delay (tests use 0 to start both lanes at once). */
   hedgeMs?: number;
+  /** An installed node_modules folder to link into every checkout (dependencies are not in git). */
+  dependencies?: string;
+  /** Read .env from the working folder and two levels up, as the board does. Default true. */
+  readDotEnv?: boolean;
 }
 
 export type LlmClient = Pick<Llm, 'chat' | 'json' | 'calls'>;
@@ -40,9 +44,9 @@ export async function investigate(alert: Alert, rawEmit: Emit, opts: Investigate
   const started = performance.now();
   // Events are snapshots: later mutation of hypotheses must not rewrite what a replay shows.
   const emit: Emit = (e) => rawEmit(structuredClone(e));
-  const llm = opts.llm ?? new Llm(emit);
+  const llm = opts.llm ?? new Llm(emit, undefined, opts.readDotEnv ?? true);
   const repo = alert.repo;
-  const sandbox = new Sandbox(repo, opts.workDir ?? join(repo, '..', '.culprit-work', alert.id), { timeoutMs: opts.testTimeoutMs, suiteCommand: alert.testCommand });
+  const sandbox = new Sandbox(repo, opts.workDir ?? join(repo, '..', '.culprit-work', alert.id), { timeoutMs: opts.testTimeoutMs, suiteCommand: alert.testCommand, dependencies: opts.dependencies });
   const proofRuns: TestRun[] = [];
   const record = (run: TestRun) => { proofRuns.push(run); emit({ type: 'test_run', run }); return run; };
   const runRepro = (sha: string, role: RunRole, label: string, test: { path: string; code: string }) =>

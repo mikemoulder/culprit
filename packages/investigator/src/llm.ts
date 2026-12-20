@@ -11,12 +11,18 @@ import type { Emit, LlmCall } from './types.js';
  * to stronger open models, or to Claude when an Anthropic key is supplied.
  * The served model comes back in the `x-firerouter-served-model` header and is recorded.
  */
+/** Where a key would come from, without revealing it. */
+export function keySource(): 'FIREWORKS_API_KEY' | 'nexus login' | null {
+  if (process.env.FIREWORKS_API_KEY) return 'FIREWORKS_API_KEY';
+  try { resolveKey(); return 'nexus login'; } catch { return null; }
+}
+
 function resolveKey(): string {
   if (process.env.FIREWORKS_API_KEY) return process.env.FIREWORKS_API_KEY;
   // Local dev fallback: the key stored by `nexus login`.
   const nexus = join(homedir(), '.local/bin/nexus');
   if (existsSync(nexus)) {
-    const key = execFileSync(nexus, ['key', 'export'], { encoding: 'utf8' }).trim();
+    const key = execFileSync(nexus, ['key', 'export'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     if (key.startsWith('fw_')) return key;
   }
   throw new Error('No Fireworks key: set FIREWORKS_API_KEY (or sign in with `nexus login`).');
@@ -45,8 +51,9 @@ export interface ChatOptions {
 export class Llm {
   private client: OpenAI;
   readonly calls: LlmCall[] = [];
-  constructor(private emit: Emit = () => {}, readonly model = process.env.CULPRIT_MODEL ?? 'auto') {
-    loadDotEnv();
+  /** readDotEnv: the repo's own .env files (the board and its CLI). The npm package passes false. */
+  constructor(private emit: Emit = () => {}, readonly model = process.env.CULPRIT_MODEL ?? 'auto', readDotEnv = true) {
+    if (readDotEnv) loadDotEnv();
     const headers: Record<string, string> = {};
     if (process.env.ANTHROPIC_API_KEY) headers['x-anthropic-api-key'] = process.env.ANTHROPIC_API_KEY;
     this.client = new OpenAI({
