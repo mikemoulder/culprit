@@ -6,7 +6,7 @@ Finds the commit that broke a Node.js service and proves it: Culprit writes a te
 npx culprit-ai investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" -- npm test
 ```
 
-Installed in a project (`npm install --save-dev culprit-ai`), the command is `culprit` (`npx culprit ...`). Without installing, always write `npx culprit-ai`: `npx culprit` would fetch an unrelated package of that name.
+Installed in a project (`npm install --save-dev culprit-ai`), the command is `culprit` or `culprit-ai`. Without installing, always write `npx culprit-ai`: `npx culprit` would fetch an unrelated package of that name.
 
 To see it work first, `npx culprit-ai demo` builds a small made-up shop with a bug planted in its last deploy, in a temp folder, and investigates it for real (it needs the key and bubblewrap too).
 
@@ -57,6 +57,10 @@ writeCaseFile('./case', result.caseFile);
 
 ## Limits
 
-Node.js services. Repro tests are written for Node's built-in test runner (`node --test`); your own suite can use any command. Tested on Linux. It runs on your machine; it is not a hosted service. Version 0.1.0.
+Node.js services, tested on Linux. It runs on your machine; it is not a hosted service. Version 0.1.0.
+
+- **Project shapes the tests cover:** CommonJS or ES modules; code in `lib/`, `src/` or the repository root; monorepos with `packages/<name>/src` deployed under another folder. Stack frames are matched to the files tracked at the failing release by the longest path suffix, so the deployed folder does not have to match the repository.
+- **Ends as unknown, never as a cleared commit:** a stack in built output (`dist/`) without source maps, two files with the same name deployed flat, or an error logged without a stack. Culprit says the failing path cannot be mapped and tells you what to log.
+- Repro tests are JavaScript run with Node's built-in test runner (`node --test`); TypeScript sources must be loadable by Node 22 for a repro test to call them. Your own suite can use any command, but it must pass in a clean checkout: on Node 22, `node --test spec/` with a folder fails, so use a pattern such as `node --test "spec/*.test.js"`.
 
 MIT licensed. Source: <https://github.com/mikemoulder/culprit>.

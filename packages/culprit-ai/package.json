@@ -4,17 +4,42 @@
   "description": "Find the commit that broke a Node.js service, prove it with a test that fails on that commit and passes on its parent, and check a fix against your whole suite.",
   "type": "module",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/mikemoulder/culprit.git", "directory": "packages/culprit-ai" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mikemoulder/culprit.git",
+    "directory": "packages/culprit-ai"
+  },
   "homepage": "https://github.com/mikemoulder/culprit#readme",
-  "keywords": ["incident", "debugging", "git", "bisect", "root-cause", "on-call", "testing"],
-  "engines": { "node": ">=22" },
-  "bin": { "culprit": "dist/bin.js" },
+  "keywords": [
+    "incident",
+    "debugging",
+    "git",
+    "bisect",
+    "root-cause",
+    "on-call",
+    "testing"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "culprit": "dist/bin.js",
+    "culprit-ai": "dist/bin.js"
+  },
   "exports": {
-    ".": { "types": "./dist/api.d.ts", "import": "./dist/api.js" },
+    ".": {
+      "types": "./dist/api.d.ts",
+      "import": "./dist/api.js"
+    },
     "./package.json": "./package.json"
   },
   "types": "./dist/api.d.ts",
-  "files": ["dist/**/*.js", "dist/**/*.d.ts", "README.md", "LICENSE"],
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/bin.js",
     "prepack": "npm run build"
