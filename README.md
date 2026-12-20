@@ -70,18 +70,20 @@ Scenario sources: `scripts/scenarios/*.mjs`. Each is a real commit to a real git
 
 `scripts/reliability.sh N` resets the shop, breaks it, and runs a full investigation for every scenario N times. It checks each answer against a truth file written by the seeding script, which the investigator never reads. A guilty scenario counts as correct only when Culprit **confirmed exactly the guilty commit**. The outage counts as correct only when it **confirmed nothing and offered no fix**.
 
-**Current version, `ff6603e` (2026-12-19), 5 runs per scenario, 25 in all:**
+**Current version, `733397a` (2026-12-20), 5 runs per scenario, 25 in all:**
 
 | Scenario | Correct | Wrong | Outcome | Median | Slowest |
 |---|---|---|---|---|---|
-| Rounding refactor | 5 of 5 | 0 | Fix verified, right commit | 20.1 s | 22.7 s |
-| Config change | 5 of 5 | 0 | Fix verified, right commit | 13.2 s | 15.7 s |
-| Null discount code | 5 of 5 | 0 | Fix verified, right commit | 10.7 s | 11.7 s |
-| Two commits, one culprit | 5 of 5 | 0 | Fix verified, right commit | 12.4 s | 13.6 s |
-| Payment provider outage | 5 of 5 | 0 | Correct refusal: nothing confirmed, no fix | 4.5 s | 5.5 s |
-| **All** | **25 of 25** | **0** | 20 correct verdicts, 5 correct refusals | **11.9 s** | **22.7 s** |
+| Rounding refactor | 5 of 5 | 0 | Fix verified, right commit | 23.6 s | 34.1 s |
+| Config change | 5 of 5 | 0 | Fix verified, right commit | 11.5 s | 14.1 s |
+| Null discount code | 5 of 5 | 0 | Fix verified, right commit | 10.9 s | 11.7 s |
+| Two commits, one culprit | 5 of 5 | 0 | Fix verified, right commit | 12.9 s | 13.5 s |
+| Payment provider outage | 5 of 5 | 0 | Correct refusal: nothing confirmed, no fix | 4.3 s | 5.0 s |
+| **All** | **25 of 25** | **0** | 20 correct verdicts, 5 correct refusals | **11.5 s** | **34.1 s** |
 
-Times run from the alert to the outcome. The 20 verified fixes alone have a median of **12.8 s**; the 11.9 s overall figure includes the faster refusals. One run needed a second repro attempt; no run needed a second fix attempt. The machine has 2 cores, and other projects' processes put the load average at 10.6 when the run started (1.7 at the end), so times are not from an idle machine. The raw table is [`docs/reliability/2026-12-19-ff6603e.tsv`](docs/reliability/2026-12-19-ff6603e.tsv). This is one batch of 25 runs on scenarios built for the demo, not a guarantee. The benchmark measured `ff6603e`. Since then the way causes are judged has changed, so these numbers are not a measurement of the current code: stack traces are now mapped to the repository by path suffix (not only under `src/`), a commit is ruled out for not being on the failing path only when that path and its imports are fully known (otherwise the evidence is *unknown*), the import check follows `require()`, dynamic imports, side-effect imports and re-exports, and a suite that passes no test even without a fix is reported as such. The board's layout and copy, the summary prompt, one evidence sentence and the PR text changed too. The benchmark has not been re-run on this version.
+Times run from the alert to the outcome. The 20 verified fixes alone have a median of **11.7 s**; the 11.5 s overall figure includes the faster refusals. Every guilty run was confirmed with high cause confidence; every refusal ended inconclusive with low confidence. Retries, counted as model calls: each verified run made one fix call. Each made one repro call except two rounding runs: run 1 made 2 (its first answer came back truncated and was asked again), and run 3 made 4 (a hedged first attempt, then a second attempt, itself retried after truncation). Those two are the slowest runs, at 30.7 s and 34.1 s. The machine has 2 cores; the load average was 0.71 when the run started and 1.25 at the end. Nexus served three models across the 94 model calls: `deepseek-v4p1-flash-1214-ultrafast` 72, `glm-5p3` 20, `glm-5p3-flash` 2. The raw table is [`docs/reliability/2026-12-20-733397a.tsv`](docs/reliability/2026-12-20-733397a.tsv). This is one batch of 25 runs on scenarios built for the demo, not a guarantee. It measures the version with suffix path mapping, *unknown* instead of *eliminated* when the failing path is not fully known, and `require()`/dynamic-import following.
+
+Earlier result: `ff6603e` (2026-12-19), before those changes, also 25 of 25, median 11.9 s ([table](docs/reliability/2026-12-19-ff6603e.tsv)).
 
 Older measurements, kept with the version they measured (four scenarios, before the outage case existed). Neither run recorded a commit, so the version is stated from file times. Raw tables: [`before`](docs/reliability/2026-12-18-before-hedging.tsv), [`after`](docs/reliability/2026-12-18-after-hedging.tsv).
 
@@ -140,7 +142,7 @@ flowchart TB
 | The board shows it per step: click **Nexus Auto routing** for served model, calls, retries, hedges, model time, tokens, test runs and test time | `apps/board/src/components/Board.tsx`, `packages/investigator/src/activity.ts` |
 | The project was built with Claude Code connected through Nexus (`nexus claude`) | Usage screenshots are in the submission |
 
-One investigation asks different kinds of questions: propose explanations (reasoning), write a failing test and a fix (code), and summarize (short prose). Nexus routes each call independently, and the split is not fixed. In the 25-run benchmark above, `deepseek-v4p1-flash-1214-ultrafast` served 78 of 91 calls. `glm-5p3` served 12: 6 of the 25 calls proposing explanations, 4 repro tests and 2 fixes. `glm-5p3-flash` served 1 summary. Because routing varies, Culprit records what was served on every call rather than assuming it. In the verified currency case shown on the board, the four model calls took 7.8 s of a 12.8 s investigation, and the rest was test runs. No savings figure is shown, because none was measured.
+One investigation asks different kinds of questions: propose explanations (reasoning), write a failing test and a fix (code), and summarize (short prose). Nexus routes each call independently, and the split is not fixed. In the 25-run benchmark above, `deepseek-v4p1-flash-1214-ultrafast` served 72 of 94 calls. `glm-5p3` served 20: 10 of the 25 calls proposing explanations, 6 repro-test calls and 4 fix calls. `glm-5p3-flash` served 2 summaries. Because routing varies, Culprit records what was served on every call rather than assuming it. In the verified currency case shown on the board, the four model calls took 7.8 s of a 12.8 s investigation, and the rest was test runs. No savings figure is shown, because none was measured.
 
 **Model settings**, for reproducing these results:
 
