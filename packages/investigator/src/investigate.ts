@@ -806,7 +806,9 @@ interface FixResult { fix?: NonNullable<Report['fix']>; note: string }
 /** Why the suite cannot judge a fix (it passes no test on the unpatched deploy), or null. */
 function suiteUnusable(baseline: TestRun, head7: string): string | null {
   if (baseline.passed || passedTests(baseline.output).length > 0) return null;
-  const why = isBrokenTest(baseline) ?? baseline.output.split('\n').map((l) => l.replace(/^#\s*/, '').trim()).find((l) => /error/i.test(l))?.slice(0, 140) ?? 'it reports no passing test';
+  // The suite's own first error line, with the checkout's location removed.
+  const line = baseline.output.split('\n').map((l) => l.replace(/^#\s*/, '').trim()).find((l) => /^\w*Error\b/.test(l));
+  const why = line?.replace(/\/\S*?\/baseline-[0-9a-f]{7}\/?/g, '').slice(0, 160) ?? isBrokenTest(baseline) ?? 'it reports no passing test';
   return `The full suite (${(baseline.command ?? []).join(' ') || 'the test command'}) passes no test on ${head7} even without a fix (${why}), so no fix can be verified with it. Check the test command; it runs in a clean checkout of the repository.`;
 }
 

@@ -239,6 +239,6 @@ test('a suite that passes nothing on the failing deploy is reported as the probl
   const report = await investigate({ ...c.alert, testCommand: ['node', '--test', 'spec/'] }, () => {}, { llm, workDir: join(c.dir, 'work'), hedgeMs: 0 });
   assert.equal(report.outcome.status, 'cause_confirmed');
   assert.equal(report.outcome.confirmedSha, c.guilty);
-  assert.match(report.outcome.reasons.join(' '), /The full suite \(node --test spec\/\) passes no test on \w{7} even without a fix \(the test imports a module that does not exist\), so no fix can be verified with it/);
+  assert.match(report.outcome.reasons.join(' '), /The full suite \(node --test spec\/\) passes no test on \w{7} even without a fix \(Error: Cannot find module 'spec'\), so no fix can be verified with it/);
   assert.ok(llm.prompts['write fix'].length <= 2, 'stops after the first attempt (two hedge lanes) once the suite is known to be unusable');
 });
