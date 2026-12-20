@@ -186,6 +186,7 @@ test('a temp folder without room is a problem that names the folder, the error c
   assert.deepEqual(c.temp, { dir: gone, ok: false, code: 'ENOENT' });
   const p = c.problems.find((x) => x.message.startsWith('the temp folder'))!;
   assert.match(p.message, new RegExp(`^the temp folder ${gone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} has no room for Culprit's checkouts \\(ENOENT: `));
+  assert.doesNotMatch(p.message, /ENOENT: ENOENT/, 'the code is not repeated');
   assert.match(p.fix!, /TMPDIR/);
   assert.equal(checkInputs(f.input, { ...opts, tempDir: false }).temp, undefined, 'not probed when the caller manages the work folder');
 });

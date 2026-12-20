@@ -294,7 +294,7 @@ export function checkInputs(input: CaseInput, o: { allowUnsandboxed?: boolean; r
     const probe = probeTempDir(dir);
     res.temp = { dir, ok: probe.ok, code: probe.ok ? undefined : probe.code };
     if (!probe.ok) problems.push({
-      message: `the temp folder ${dir} has no room for Culprit's checkouts (${probe.code}: ${probe.message})`,
+      message: `the temp folder ${dir} has no room for Culprit's checkouts (${probe.message.startsWith(`${probe.code}:`) ? probe.message : `${probe.code}: ${probe.message}`})`,
       fix: 'Free space there, or point TMPDIR at a folder with room, e.g. mkdir -p /var/tmp/culprit-tmp && export TMPDIR=/var/tmp/culprit-tmp',
     });
   }
