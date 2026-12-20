@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { InputError, investigate, writeCaseFile } from './api.js';
 import { buildDemo } from './demo.js';
-import { EXIT, checkInputs, exitCodeFor, parseCommandLine, type CheckedInput, type InputProblem } from './inputs.js';
+import { EXIT, TEMP_PROBE_BYTES, checkInputs, exitCodeFor, parseCommandLine, type CheckedInput, type InputProblem } from './inputs.js';
 import { summaryLabel } from './github.js';
 import { OUTCOME_LABEL } from './proof.js';
 import { finalLine, modelsLine, plural } from './terminal.js';
@@ -79,6 +79,7 @@ function summarizeCheck(c: CheckedInput): string[] {
     `incident at  ${c.at}`,
     `sandbox      ${c.sandbox === 'bwrap' ? 'bubblewrap' : 'NONE (--allow-unsandboxed)'}`,
     `model key    ${c.key ? `found (${c.key})` : 'not needed for --check'}`,
+    ...(c.temp ? [`temp folder  ${c.temp.dir} (${c.temp.ok ? `room for ${TEMP_PROBE_BYTES / 1024 / 1024} MB` : `no room: ${c.temp.code}`})`] : []),
   ];
 }
 

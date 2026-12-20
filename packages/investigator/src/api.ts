@@ -53,7 +53,8 @@ const caseId = (now = new Date()) => `case-${now.toISOString().replace(/[-:]/g, 
  * from test runs on your machine, not by the model.
  */
 export async function investigate(input: CaseInput, opts: InvestigateOptions = {}): Promise<CaseResult> {
-  const checked = checkInputs(input, { allowUnsandboxed: opts.allowUnsandboxed });
+  // With a workDir of the caller's, the temp folder is not used, so it is not probed.
+  const checked = checkInputs(input, { allowUnsandboxed: opts.allowUnsandboxed, tempDir: opts.workDir ? false : undefined });
   if (!checked.ok) throw new InputError(checked.problems);
   const id = caseId();
   const ownWork = !opts.workDir;

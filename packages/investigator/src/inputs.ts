@@ -2,7 +2,8 @@
 // files a user points at before anything costs time or money. Every problem names the file, the
 // line when there is one, and what to change.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { keySource } from './llm.js';
 import { bwrapWorks } from './sandbox.js';
@@ -46,6 +47,35 @@ export interface CheckedInput {
   candidates?: number;
   sandbox: 'bwrap' | 'unsandboxed' | 'unavailable';
   key: string | null;
+  /** The temp folder Culprit works in, and whether a probe write there succeeded (absent when not probed). */
+  temp?: { dir: string; ok: boolean; code?: string };
+}
+
+/** About twice what the test suite's checkouts of a small repository need at once (17 MB measured). */
+export const TEMP_PROBE_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Writes TEMP_PROBE_BYTES into a new folder under `dir` and removes it, also when the write fails
+ * part-way. A quota does not show in free space (df), so only a real write tells.
+ */
+export function probeTempDir(dir: string = tmpdir(), bytes = TEMP_PROBE_BYTES): { ok: true } | { ok: false; code: string; message: string } {
+  let probe: string | undefined;
+  try {
+    probe = mkdtempSync(join(dir, 'culprit-probe-'));
+    const fd = openSync(join(probe, 'probe.bin'), 'w');
+    try {
+      const chunk = Buffer.alloc(1024 * 1024);
+      for (let n = 0; n < bytes; n += chunk.length) writeSync(fd, chunk, 0, Math.min(chunk.length, bytes - n));
+    } finally {
+      closeSync(fd);
+    }
+    return { ok: true };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException;
+    return { ok: false, code: e.code ?? 'ERROR', message: String(e.message ?? err).split('\n')[0] };
+  } finally {
+    if (probe) rmSync(probe, { recursive: true, force: true });
+  }
 }
 
 const MAX_LINE_PROBLEMS = 5;
@@ -118,7 +148,7 @@ function isoOrNull(v: unknown): string | null {
  * normalized: times in UTC ISO form, every deploy resolved to a full commit SHA, and log releases
  * written the way the deploy records name them.
  */
-export function checkInputs(input: CaseInput, o: { allowUnsandboxed?: boolean; requireKey?: boolean; now?: Date } = {}): CheckedInput {
+export function checkInputs(input: CaseInput, o: { allowUnsandboxed?: boolean; requireKey?: boolean; now?: Date; tempDir?: string | false } = {}): CheckedInput {
   const problems: InputProblem[] = [];
   const warnings: string[] = [];
   const res: CheckedInput = { ok: false, problems, warnings, logs: [], deploys: [], at: '', serverErrors: 0, sandbox: 'unavailable', key: null };
@@ -239,6 +269,17 @@ export function checkInputs(input: CaseInput, o: { allowUnsandboxed?: boolean; r
   if (why && !o.allowUnsandboxed) problems.push({ message: `no sandbox: ${why}`, fix: SANDBOX_FIX });
   res.key = keySource();
   if (!res.key && o.requireKey !== false) problems.push({ message: 'no Fireworks API key', fix: 'Set FIREWORKS_API_KEY (create a key at https://fireworks.ai/account/api-keys).' });
+
+  // Room in the temp folder, where the private clone and every test checkout go.
+  if (o.tempDir !== false) {
+    const dir = o.tempDir ?? tmpdir();
+    const probe = probeTempDir(dir);
+    res.temp = { dir, ok: probe.ok, code: probe.ok ? undefined : probe.code };
+    if (!probe.ok) problems.push({
+      message: `the temp folder ${dir} has no room for Culprit's checkouts (${probe.code}: ${probe.message})`,
+      fix: 'Free space there, or point TMPDIR at a folder with room, e.g. mkdir -p /var/tmp/culprit-tmp && export TMPDIR=/var/tmp/culprit-tmp',
+    });
+  }
 
   res.ok = problems.length === 0;
   return res;

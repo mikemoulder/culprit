@@ -54,6 +54,7 @@ writeCaseFile('./case', result.caseFile);
 - It calls Fireworks AI (model `auto`) with `FIREWORKS_API_KEY` and sends **log excerpts, commit messages and diffs, and source and test files** from the repository. Whether a cause is proven is decided from test runs on your machine, not by the model. The key is never printed.
 - It runs test code a model wrote, inside [bubblewrap](https://github.com/containers/bubblewrap) (no network, home folders hidden, read-only filesystem except the checkout). Where bubblewrap cannot start, it refuses unless you pass `--allow-unsandboxed` (API: `allowUnsandboxed: true`).
 - Your repository is only read. Culprit works in a private clone in the system temp folder; your working tree, branch, index and worktree list do not change, also after Ctrl+C. Your `node_modules` folder, if present, is used read-only for every commit.
+- It needs some room in the temp folder for that clone and its test checkouts: about 20 MB for a small repository, more for a big one. Set `TMPDIR` to put them elsewhere (for example `TMPDIR=/var/tmp/culprit-tmp`). `--check`, and every investigation before it starts, writes a 32 MB probe there and stops with the folder and the error code when there is no room.
 
 ## Limits
 

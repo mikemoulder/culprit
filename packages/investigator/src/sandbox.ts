@@ -5,6 +5,20 @@ import { safeRelPath } from './patch.js';
 import { git } from './sources.js';
 import type { RunRole, TestRun } from './types.js';
 
+/**
+ * The line of an error that says what went wrong on the machine, e.g. "error: copy-fd: write
+ * returned: Disk quota exceeded" from git's stderr, rather than "Command failed: git worktree add …".
+ * Only the error's own text is used: never the environment.
+ */
+export function errorDetail(err: unknown): string {
+  const e = (err ?? {}) as { message?: string; stderr?: string | Buffer };
+  const text = `${e.stderr ? String(e.stderr) : ''}\n${e.message ?? String(err)}`;
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && !/^Command failed:/.test(l));
+  const pick = lines.find((l) => /quota|no space|ENOSPC|EDQUOT|EROFS|EACCES|permission denied|read-only file system/i.test(l))
+    ?? lines.find((l) => /^(error|fatal):/.test(l)) ?? lines[0] ?? 'unknown error';
+  return pick.slice(0, 200);
+}
+
 export { isBrokenTest } from './proof.js';
 
 export interface RunOptions { label: string; sha: string; role?: RunRole; patched?: boolean; timeoutMs?: number }
@@ -35,7 +49,11 @@ export class Sandbox {
     if (existing) return existing;
     const dir = join(this.root, `${label}-${sha.slice(0, 7)}`);
     if (existsSync(dir)) this.remove(dir);
-    git(this.repo, ['worktree', 'add', '--detach', '--force', dir, sha]);
+    try {
+      git(this.repo, ['worktree', 'add', '--detach', '--force', dir, sha]);
+    } catch (err) {
+      throw new Error(`could not create a checkout in ${this.root}: ${errorDetail(err)}`);
+    }
     // Installed dependencies are not in git. When given, every checkout reads the same folder (read-only in bwrap).
     const deps = this.opts.dependencies;
     if (deps && existsSync(deps) && !existsSync(join(dir, 'node_modules'))) symlinkSync(deps, join(dir, 'node_modules'), 'dir');

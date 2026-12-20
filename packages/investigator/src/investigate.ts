@@ -7,7 +7,7 @@ import { CLAIM, CONDITION_KINDS, claimTitle } from './claims.js';
 import { stackFunctions, whyCiMissed } from './ci.js';
 import { applyEdits, checkFixPaths, fixAllowlist, isProductionSource, parseEdits } from './patch.js';
 import { OUTCOME_LABEL, clearedBecause, countTests, decideOutcome, failureRelevance, isBrokenTest, messageCore, passedTests, type ProductionError } from './proof.js';
-import { Sandbox, summarizeRun } from './sandbox.js';
+import { Sandbox, errorDetail, summarizeRun } from './sandbox.js';
 import { importChain, importReach, isDocFile, pathGap, workspaceNames, type StackPath } from './codepath.js';
 import { plural } from './terminal.js';
 import { isTestPath } from './patch.js';
@@ -631,6 +631,29 @@ function stackPathOf(sig: ErrorSignature): Omit<StackPath, 'files'> {
  * known: every app frame mapped to one source file, every import resolved, and every changed file is code
  * the import graph can see. Anything less is unknown, never evidence against.
  */
+/** Marks an error as the model's, so a lane can tell it from a failure of the machine. */
+function fromModel(err: Error): Error {
+  if (err && typeof err === 'object') (err as Error & { fromModel?: boolean }).fromModel = true;
+  return err;
+}
+
+/**
+ * Wraps a hedged lane: an error that is neither the model's, nor an abort, nor the sandbox refusing a
+ * model-supplied path is a failure of the machine (no room in the temp folder, a broken git). It is
+ * reported through onEnv and rethrown; everything else keeps its existing handling.
+ */
+function envAware<T>(onEnv: (detail: string) => void, lane: (signal: AbortSignal, n: 1 | 2) => Promise<T | null>) {
+  return async (signal: AbortSignal, n: 1 | 2): Promise<T | null> => {
+    try {
+      return await lane(signal, n);
+    } catch (err) {
+      const e = err as Error & { fromModel?: boolean };
+      if (!signal.aborted && !e?.fromModel && !/^refusing to write/.test(e?.message ?? '')) onEnv(errorDetail(err));
+      throw err;
+    }
+  };
+}
+
 /**
  * The sentence for an input check that found no single separating value. The check judges single
  * values only; when a small set of values of one field separates the requests, it is reported as a
@@ -748,10 +771,10 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
   const diffs = t.commits.map((c) => `Commit ${c.shortSha}: ${c.subject}\n${c.body}\n${c.diff.slice(0, budget)}`).join('\n\n');
 
   let feedback = '';
-  let modelError: string | undefined, modelFailures = 0, tested = 0;
+  let modelError: string | undefined, modelFailures = 0, tested = 0, envError: string | undefined;
   for (let round = 1; round <= maxAttempts; round++) {
     const prompt = buildPrompt(feedback);
-    const result = await hedged(async (signal, lane) => {
+    const result = await hedged(envAware((d) => { envError ??= d; }, async (signal, lane) => {
       const reply = await llm.chat({
         signal,
         purpose: `write repro test (attempt ${round}${lane === 2 ? ', hedge' : ''})`,
@@ -759,7 +782,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
         temperature: lane === 1 ? 0.2 : 0.5,
         system: 'You write minimal, deterministic regression tests that reproduce production failures. You test observable behavior through the real code path, never by re-implementing the code under test.',
         user: prompt,
-      }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw err; });
+      }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw fromModel(err); });
       if (signal.aborted) return null;
       const code = extractCode(reply);
       if (!code) { feedback = '\nYour previous reply had no ```js code block.'; return null; }
@@ -779,7 +802,7 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
       const rel = failureRelevance(onBad, production, { path, code }, pathFiles);
       if (!rel.kind) { feedback = `\nYour previous test failed on ${bad7}, but not because of the production defect: ${rel.detail}. It must fail with the production error, or with an assertion in a test that calls code on the failing stack (${pathFiles.join(', ')}).`; return null; }
       return { path, code, onBad, onGood };
-    }, hedgeMs).catch(() => null);
+    }), hedgeMs).catch(() => null);
     if (result) {
       // Roles are given only after a winner is chosen: a second lane can never add its own runs to the proof.
       record({ ...result.onBad, role: t.badRole });
@@ -787,6 +810,8 @@ async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: Repr
       return { test: { path: result.path, code: result.code }, note: '' };
     }
   }
+  // The machine failed before any candidate could run (e.g. no room in the temp folder): that is a failure, not an answer.
+  if (!tested && envError) throw new Error(`could not run a candidate test: ${envError}`);
   if (!tested && modelError) return { note: `The model was unavailable while writing the repro test (${modelError}); no candidate test ran, so the suspect is not proven.` };
   return { note: `No valid reproducing test: ${tested} candidate ${tested === 1 ? 'test was' : 'tests were'} tested and none failed on the suspect and passed on its parent for the production reason${modelFailures ? `; the model also failed ${modelFailures} time${modelFailures === 1 ? '' : 's'} (${modelError})` : ''}.` };
 
@@ -844,7 +869,7 @@ async function proposeFix(llm: LlmClient, sandbox: Sandbox, repo: string, headSh
   const baseline = sandbox.runSuite(sandbox.checkout(headSha, 'baseline'), { label: 'full suite on failing deploy (baseline)', sha: headSha, role: 'baseline_suite' }).then(record);
   const current = sourceContext(repo, headSha, allow);
   let feedback = '';
-  let modelError: string | undefined, modelFailures = 0, ran = 0, rejected = 0, unusable = 0;
+  let modelError: string | undefined, modelFailures = 0, ran = 0, rejected = 0, unusable = 0, envError: string | undefined;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const prompt = `Production error: ${sig.name}${sig.code ? ` [${sig.code}]` : ''}: ${sig.message}
 
@@ -871,7 +896,7 @@ existing lines
 =======
 replacement lines
 >>>>>>> REPLACE`;
-    const result = await hedged(async (signal, lane) => {
+    const result = await hedged(envAware((d) => { envError ??= d; }, async (signal, lane) => {
       const reply = await llm.chat({
         signal,
         purpose: `write fix (attempt ${attempt}${lane === 2 ? ', hedge' : ''})`,
@@ -879,7 +904,7 @@ replacement lines
         temperature: lane === 1 ? 0.2 : 0.5,
         system: 'You are fixing a production regression. Make the smallest correct change. Keep the intent of the original commit unless it is fundamentally wrong. Do not touch tests.',
         user: prompt,
-      }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw err; });
+      }).catch((err: Error) => { if (!signal.aborted) { modelFailures++; modelError = err.message.split('\n')[0].slice(0, 160); } throw fromModel(err); });
       if (signal.aborted) return null;
       const files = parseFiles(reply);
       const edits = parseEdits(reply);
@@ -916,7 +941,7 @@ replacement lines
       }
       feedback = `\nYour previous fix did not pass.${!reproRun.passed ? `\nRepro test output:\n${summarizeRun(reproRun, 1500)}` : ''}${!suiteRun.passed ? `\nExisting suite output:\n${summarizeRun(suiteRun, 1500)}` : ''}`;
       return null;
-    }, hedgeMs).catch(() => null);
+    }), hedgeMs).catch(() => null);
     if (!result) {
       // A suite that passes nothing even without a fix can never verify one: say so instead of blaming the candidates.
       const unusableSuite = suiteUnusable(await baseline, head7);
@@ -942,6 +967,7 @@ replacement lines
     return { fix: { ...result, treeHash }, note: '' };
   }
   await baseline;
+  if (!ran && envError) throw new Error(`could not run a candidate fix: ${envError}`);
   const unusableSuite = suiteUnusable(await baseline, head7);
   if (unusableSuite) return { note: unusableSuite };
   const plural = (n: number, w: string) => `${n} ${n === 1 ? w : w.endsWith('y') ? `${w.slice(0, -1)}ies` : /(x|s|ch|sh)$/.test(w) ? `${w}es` : `${w}s`}`;

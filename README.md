@@ -260,6 +260,8 @@ Culprit checks the `Sentry-Hook-Signature` (HMAC-SHA256 of the raw body), accept
 
 Each test run happens in its own git worktree at the exact revision, inside **bubblewrap**. The filesystem is read-only except for the checkout, `/tmp` and home are empty, and there is no network and no shared PID or IPC namespace. Culprit checks once that bubblewrap starts. If it doesn't (bubblewrap missing, or unprivileged namespaces disabled), or with `CULPRIT_SANDBOX=env`, runs fall back to a plain child process whose environment is only `PATH`, a throwaway `HOME` and a few test settings, so API keys never reach test code. That fallback is **not isolation**. Every run records which mode it used (`isolation: bwrap | env`, in the bundle's manifest and run files).
 
+The worktrees live in the temp folder, so Culprit needs some room there: about 20 MB for a small repository, more for a big one (the test suite needs about the same). Set `TMPDIR` to move them, for example `TMPDIR=/var/tmp/culprit-tmp`. The `culprit-ai` CLI checks this before it starts (`--check` shows the temp folder) and stops with the folder and the error code when there is no room.
+
 ### Security
 
 The server binds to `127.0.0.1`. Every request must name a loopback host (or one in `CULPRIT_ALLOWED_HOSTS`), which defeats DNS rebinding. State-changing requests from another site's page (a cross-site `Origin` or `Sec-Fetch-Site`) are refused, because binding to loopback does not stop a page in your browser from posting to it. Bundles and notifications remove known secret patterns and local paths.

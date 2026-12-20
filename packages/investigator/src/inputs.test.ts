@@ -176,6 +176,32 @@ test('the command: sandbox refusal exits 2; --check passes once allowed', () => 
   assert.match(ok.stdout, /^Inputs OK/);
 });
 
+test('a temp folder without room is a problem that names the folder, the error code and TMPDIR', () => {
+  const f = fixture();
+  const ok = checkInputs(f.input, opts);
+  assert.equal(ok.temp?.ok, true);
+  const gone = join(f.dir, 'no-such-temp');
+  const c = checkInputs(f.input, { ...opts, tempDir: gone });
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.temp, { dir: gone, ok: false, code: 'ENOENT' });
+  const p = c.problems.find((x) => x.message.startsWith('the temp folder'))!;
+  assert.match(p.message, new RegExp(`^the temp folder ${gone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} has no room for Culprit's checkouts \\(ENOENT: `));
+  assert.match(p.fix!, /TMPDIR/);
+  assert.equal(checkInputs(f.input, { ...opts, tempDir: false }).temp, undefined, 'not probed when the caller manages the work folder');
+});
+
+test('the command: --check prints the temp folder; with TMPDIR on a missing folder it exits 2 and names it', () => {
+  const f = fixture();
+  const args = ['investigate', '--logs', f.logs, '--deploys', f.deploys, '--title', 't', '--repo', f.repo, '--at', '2026-12-20T12:00:00Z', '--allow-unsandboxed', '--check', '--', 'git', '--version'];
+  const ok = cli(args, { CULPRIT_SANDBOX: 'env' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /\n {2}temp folder {2}\S+ \(room for 32 MB\)\n/);
+  const bad = cli(args, { CULPRIT_SANDBOX: 'env', TMPDIR: join(f.dir, 'missing-tmp') });
+  assert.equal(bad.status, 2, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /the temp folder .*missing-tmp has no room for Culprit's checkouts \(ENOENT/);
+  assert.match(bad.stderr, /fix: .*TMPDIR/);
+});
+
 test('the demo builds a repository and evidence that pass the input checks', () => {
   const d = buildDemo(new Date('2026-12-20T12:00:00Z'));
   made.push(d.dir);
