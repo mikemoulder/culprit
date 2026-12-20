@@ -2,7 +2,7 @@
 
 **When production breaks, Culprit finds the commit that did it and proves it with a test that fails on that commit and passes on its parent. It verifies a fix against your whole suite, and when no commit is to blame, it says so.**
 
-[Quick start](#quick-start) · [Reliability](#reliability) · [The refusal](#when-no-commit-is-guilty) · [An outside project](#on-an-outside-project-object-inspect) · [Real fix PR](https://github.com/mikemoulder/ember-goods/pull/1)
+[Quick start](#quick-start) · [On your own service](#on-your-own-service-npx-culprit-ai) · [Reliability](#reliability) · [The refusal](#when-no-commit-is-guilty) · [An outside project](#on-an-outside-project-object-inspect) · [Real fix PR](https://github.com/mikemoulder/ember-goods/pull/1)
 
 ![Culprit's verdict on a deploy with two commits: the guilty commit and its author, the claims it checked, and a proof rail showing the parent passing, the guilty commit failing and the fix passing](docs/media/verdict.png)
 
@@ -175,6 +175,18 @@ npm run investigate                   # investigates the latest alert, writes .c
 ```
 
 **Checks:** `npm test` runs the investigator, server and shop tests; the end-to-end tests use a scripted model, so no key is needed. `npm run typecheck` checks all three TypeScript packages.
+
+### On your own service: `npx culprit-ai`
+
+The same engine ships as the npm package [`culprit-ai`](https://www.npmjs.com/package/culprit-ai) ([its README](packages/culprit-ai/README.md)). Inside the service's repository, with logs and deploy records as JSON lines:
+
+```bash
+npx culprit-ai demo        # one made-up incident in a temp folder, to see it work
+npx culprit-ai investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" --check -- npm test
+npx culprit-ai investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" -- npm test
+```
+
+`--check` validates the inputs before any model call and names the file, the line and the fix for each problem. Exit codes: 0 cause proven, 3 no cause confirmed, 2 bad input, 1 failure. Your repository is only read: Culprit works in a private clone in the system temp folder. Model-written tests run in bubblewrap, and without it the command refuses unless you pass `--allow-unsandboxed`. Log excerpts, diffs and source files are sent to Fireworks. The API is `import { investigate } from 'culprit-ai'`. Write `npx culprit-ai`, not `npx culprit`: an unrelated package has that name.
 
 ### Checking a case without Culprit
 
