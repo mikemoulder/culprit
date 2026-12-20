@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "../investigator/src",
+    "outDir": "dist",
+    "declaration": true,
+    "sourceMap": false,
+    "noEmit": false,
+    "types": ["node"]
+  },
+  "files": ["../investigator/src/api.ts", "../investigator/src/bin.ts"]
+}

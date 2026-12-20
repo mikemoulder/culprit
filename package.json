@@ -23,7 +23,9 @@
     "start": "npm run board:build && npm run server",
     "typecheck": "tsc -p packages/investigator && tsc -p packages/server && tsc -p apps/board",
     "test": "node --import tsx --test packages/investigator/src/*.test.ts packages/server/src/*.test.ts && npm --prefix demo/shop test",
-    "reliability": "bash scripts/reliability.sh"
+    "reliability": "bash scripts/reliability.sh",
+    "package:build": "npm run -w culprit-ai build",
+    "package:pack": "npm pack -w culprit-ai --pack-destination ."
   },
   "license": "MIT",
   "devDependencies": {
