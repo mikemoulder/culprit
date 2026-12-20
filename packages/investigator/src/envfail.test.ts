@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { Sandbox, errorDetail } from './sandbox.js';
-import { probeTempDir } from './inputs.js';
+import { describeFsError, probeTempDir } from './inputs.js';
 import { FIXED, fix, makeRepo, run } from './testkit.js';
 
 /**
@@ -63,6 +63,13 @@ test('no fix candidate can run (disk quota): the cause stays proven and the fix 
   assert.match(report.outcome.reasons.join(' '), /could not run a candidate fix: .*Disk quota exceeded/);
   assert.notEqual(report.outcome.fixReadiness, 'verified');
   assert.doesNotMatch(report.outcome.reasons.join(' '), /candidate fix(es)? ran/);
+});
+
+test('describeFsError: Node\'s UNKNOWN for a disk quota is named EDQUOT from its errno', () => {
+  const quota = Object.assign(new Error('UNKNOWN: unknown error, write'), { code: 'UNKNOWN', errno: -122, syscall: 'write' });
+  assert.deepEqual(describeFsError(quota), { code: 'EDQUOT', message: 'EDQUOT: disk quota exceeded, write' });
+  const full = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', errno: -28, syscall: 'write' });
+  assert.deepEqual(describeFsError(full), { code: 'ENOSPC', message: 'ENOSPC: no space left on device, write' });
 });
 
 test('probeTempDir: room → ok and nothing left behind; a missing folder → its error code', () => {

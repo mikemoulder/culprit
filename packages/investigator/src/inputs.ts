@@ -3,7 +3,7 @@
 // line when there is one, and what to change.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, closeSync, constants, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants as osConstants, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { keySource } from './llm.js';
 import { bwrapWorks } from './sandbox.js';
@@ -51,6 +51,25 @@ export interface CheckedInput {
   temp?: { dir: string; ok: boolean; code?: string };
 }
 
+const PLAIN_ERRNO: Record<string, string> = {
+  EDQUOT: 'disk quota exceeded', ENOSPC: 'no space left on device', EROFS: 'read-only file system',
+  EACCES: 'permission denied', ENOENT: 'no such file or directory', EFBIG: 'file too large',
+};
+
+/**
+ * The error's code and message. Node names some errors UNKNOWN (EDQUOT, from a disk quota, among
+ * them) while keeping the errno: name those from the system's errno table.
+ */
+export function describeFsError(err: unknown): { code: string; message: string } {
+  const e = (err ?? {}) as NodeJS.ErrnoException;
+  const first = String(e.message ?? err).split('\n')[0];
+  if (e.code && e.code !== 'UNKNOWN') return { code: e.code, message: first };
+  const n = typeof e.errno === 'number' ? Math.abs(e.errno) : undefined;
+  const name = n === undefined ? undefined : Object.entries(osConstants.errno).find(([, v]) => v === n)?.[0];
+  if (!name) return { code: e.code ?? 'ERROR', message: first };
+  return { code: name, message: `${name}: ${PLAIN_ERRNO[name] ?? `system error ${n}`}${e.syscall ? `, ${e.syscall}` : ''}` };
+}
+
 /** About twice what the test suite's checkouts of a small repository need at once (17 MB measured). */
 export const TEMP_PROBE_BYTES = 32 * 1024 * 1024;
 
@@ -71,8 +90,7 @@ export function probeTempDir(dir: string = tmpdir(), bytes = TEMP_PROBE_BYTES): 
     }
     return { ok: true };
   } catch (err) {
-    const e = err as NodeJS.ErrnoException;
-    return { ok: false, code: e.code ?? 'ERROR', message: String(e.message ?? err).split('\n')[0] };
+    return { ok: false, ...describeFsError(err) };
   } finally {
     if (probe) rmSync(probe, { recursive: true, force: true });
   }
