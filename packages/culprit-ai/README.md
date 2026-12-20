@@ -3,12 +3,14 @@
 Finds the commit that broke a Node.js service and proves it: Culprit writes a test that **fails on that commit and passes on its parent**, then checks a fix against that test and your whole suite on a clean checkout. When it cannot prove a cause, it says so and lists what to check next.
 
 ```sh
-npx culprit investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" -- npm test
+npx culprit-ai investigate --logs app.jsonl --deploys deploys.jsonl --title "Checkout failing" -- npm test
 ```
 
-To see it work first, `npx culprit demo` builds a small made-up shop with a bug planted in its last deploy, in a temp folder, and investigates it for real (it needs the key and bubblewrap too).
+Installed in a project (`npm install --save-dev culprit-ai`), the command is `culprit` (`npx culprit ...`). Without installing, always write `npx culprit-ai`: `npx culprit` would fetch an unrelated package of that name.
 
-Run it inside the service's git repository (or pass `--repo`). The test command goes after `--` and is run without a shell. `--check` checks the inputs and stops before any model call. `--json` prints only the report on stdout. Every run writes a case file (postmortem, proof runs, repro test, patch, and a `verify.sh` that checks the result with git and Node only) and prints where it is. `culprit --help` lists every option.
+To see it work first, `npx culprit-ai demo` builds a small made-up shop with a bug planted in its last deploy, in a temp folder, and investigates it for real (it needs the key and bubblewrap too).
+
+Run it inside the service's git repository (or pass `--repo`). The test command goes after `--` and is run without a shell. `--check` checks the inputs and stops before any model call. `--json` prints only the report on stdout. Every run writes a case file (postmortem, proof runs, repro test, patch, and a `verify.sh` that checks the result with git and Node only) and prints where it is. `npx culprit-ai --help` lists every option.
 
 ## Inputs (JSON lines)
 
