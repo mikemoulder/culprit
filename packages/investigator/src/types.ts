@@ -69,6 +69,8 @@ export interface ErrorSignature {
   routes: Record<string, number>;
   /** Repo-relative files that appear in the stack trace, innermost first. */
   stackFiles: string[];
+  /** How completely the sample stack maps to the repository. Absent in cases recorded before it existed. */
+  path?: { frames: number; unmapped: string[]; ambiguous: { path: string; candidates: string[] }[]; compiled: string[]; complete: boolean };
 }
 
 export interface TimelineItem {

@@ -1,13 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { archiveRevision } from './archive.js';
 import { bisect } from './bisect.js';
 import { Llm, extractCode, hedged } from './llm.js';
 import { CLAIM, CONDITION_KINDS, claimTitle } from './claims.js';
 import { stackFunctions, whyCiMissed } from './ci.js';
 import { applyEdits, checkFixPaths, fixAllowlist, isProductionSource, parseEdits } from './patch.js';
-import { OUTCOME_LABEL, clearedBecause, countTests, decideOutcome, failureRelevance, isBrokenTest, messageCore, type ProductionError } from './proof.js';
+import { OUTCOME_LABEL, clearedBecause, countTests, decideOutcome, failureRelevance, isBrokenTest, messageCore, passedTests, type ProductionError } from './proof.js';
 import { Sandbox, summarizeRun } from './sandbox.js';
+import { importReach, isDocFile, pathGap, workspaceNames, type StackPath } from './codepath.js';
+import { isTestPath } from './patch.js';
 import { commitsBetween, fileAt, git, groupErrors, parentOf, readDeploys, readLogs, releaseStats } from './sources.js';
 import type { Alert, Commit, Deploy, Emit, ErrorSignature, Evidence, Hypothesis, HypothesisKind, LogEvent, Outcome, Report, RunRole, TestRun, TimelineItem } from './types.js';
 
@@ -36,9 +38,10 @@ export type LlmClient = Pick<Llm, 'chat' | 'json' | 'calls'>;
 /** When to start a parallel second attempt, per step (normal latency is well under these). */
 const HEDGE_MS = { hypotheses: 9_000, repro: 15_000, fix: 15_000 };
 
-const SOURCE_FILE = /\.(m?js|ts|json)$/;
-const CONFIG_FILE = /(^|\/)(config|settings)[^/]*\.(m?js|ts|json|ya?ml)$|(^|\/)\.env/;
-const DEP_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock)$/;
+const SOURCE_FILE = /\.([cm]?[jt]sx?|json)$/;
+// Config by name (config.*, settings.*), anything under a config/ folder, and .env files.
+const CONFIG_FILE = /(^|\/)(config|settings)[^/]*\.([cm]?[jt]s|json5?|ya?ml|toml|ini)$|(^|\/)config\/[^/]+\.([cm]?[jt]s|json5?|ya?ml|toml|ini)$|(^|\/)\.env(\.|$)/;
+const DEP_FILE = /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/;
 
 export async function investigate(alert: Alert, rawEmit: Emit, opts: InvestigateOptions = {}): Promise<Report> {
   const started = performance.now();
@@ -299,6 +302,10 @@ function explainWithoutCause(hypotheses: Hypothesis[], ctx: Context, sig: ErrorS
   else if (lead?.kind === 'dependency_change') next.push('Compare resolved dependency versions between the two releases.');
   if (noCodeSuspect && before) next.push(`Rolling back ${d7} is unlikely to help: the same error was already happening on ${prev}.${lead ? '' : ' Investigate the deploy before it.'}`);
   if (!lead && noCodeSuspect) next.push('Add the missing signals (dependency calls, deploy records, a longer log window) and run Culprit again.');
+  const gap = pathGap({ files: sig.stackFiles, ...stackPathOf(sig) });
+  if (gap && hypotheses.some((h) => h.evidence.some((e) => e.unknown && e.summary.includes('is on the failing code path is unknown')))) {
+    next.unshift(`Map the failing code path: ${gap}. Log full stack traces with the deployed file paths (ending in the repository's own paths), or run from source or with source maps (node --enable-source-maps) when the service runs built output.`);
+  }
   return { reasons, leading: lead ? { kind: lead.kind, title: lead.title, evidence: leadEvidence } : undefined, nextChecks: next.length ? next : undefined };
 }
 
@@ -351,6 +358,8 @@ export interface Context {
   releaseNote?: string;
   /** Set when the range had to start before the previous deploy. */
   rangeNote?: string;
+  /** Files tracked at the failing deploy. */
+  tracked: string[];
 }
 
 /** Fewest requests a release needs before "none of these errors" means anything. */
@@ -380,7 +389,8 @@ export function gather(alert: Alert): Context {
     return [...groups.filter(match), ...groups.filter((g) => !match(g))];
   };
   let window = logs.filter((l) => l.ts >= (lastGood?.ts ?? ''));
-  let signatures = rank(groupErrors(window.filter(onRoute), alert.repo));
+  const tracked = git(alert.repo, ['ls-tree', '-r', '--name-only', badDeploy.sha]).split('\n').filter(Boolean);
+  let signatures = rank(groupErrors(window.filter(onRoute), tracked));
   // The previous release may already have been failing (the regression shipped one deploy earlier).
   // Unless a failing dependency explains that, walk back to the last release that had traffic and
   // none of these errors. A release without traffic proves nothing and is never called healthy.
@@ -404,7 +414,7 @@ export function gather(alert: Alert): Context {
       rangeNote = `The previous release ${prev.shortSha} already had these errors (${top.releases[prev.shortSha]}), so Culprit walked back to ${found.d.shortSha}, the last release with traffic (${found.requests} requests) and none of these errors${quietNote}.`;
       lastGood = found.d;
       window = logs.filter((l) => l.ts >= lastGood!.ts);
-      signatures = rank(groupErrors(window.filter(onRoute), alert.repo));
+      signatures = rank(groupErrors(window.filter(onRoute), tracked));
     } else {
       rangeNote = `The previous release ${prev.shortSha} already had these errors, and no earlier release had traffic without them${quietNote}; the range starts at ${prev.shortSha}.`;
     }
@@ -413,7 +423,7 @@ export function gather(alert: Alert): Context {
   const upstream = window.filter((l) => l.upstream);
   const candidates = commitsBetween(alert.repo, lastGood?.sha, badDeploy.sha);
   const requests = window.filter((l) => onRoute(l) && l.status !== undefined);
-  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, requests, releaseNote, rangeNote };
+  return { repo: alert.repo, signatures, deploys, badDeploy, lastGood, candidates, stats, upstream, requests, releaseNote, rangeNote, tracked };
 }
 
 function buildTimeline(alert: Alert, ctx: Context): TimelineItem[] {
@@ -533,15 +543,7 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
         ev({ kind: 'deploy', summary: onlyOnReleases(on.length ? on : [ctx.badDeploy.shortSha], firstShip.sha === c.sha ? undefined : { sha: c.shortSha, firstShipped: firstShip.shortSha }, prev), ref: firstShip.sha, supports: true });
       }
       if (sig.firstSeen < firstShip.ts) ev({ kind: 'log', summary: `The first ${sig.name} is at ${sig.firstSeen.slice(11, 19)}, ${secs(sig.firstSeen, firstShip.ts)}s before ${c.shortSha} first shipped (in ${firstShip.shortSha})`, supports: false });
-      // The stack may not touch the changed file directly (e.g. a bad value computed upstream).
-      // Ask: does the changed file feed a file in the stack trace?
-      const overlap = c.files.filter((f) => sig.stackFiles.includes(f));
-      const upstream = overlap.length ? [] : c.files.filter((f) => SOURCE_FILE.test(f) && sig.stackFiles.some((s) => importsFrom(ctx, s, f)));
-      if (overlap.length) ev({ kind: 'diff', summary: `Changed ${overlap.join(', ')}, which is in the failing stack trace`, ref: c.sha, supports: true });
-      else if (upstream.length) ev({ kind: 'diff', summary: `Changed ${upstream.join(', ')}, which feeds data into the failing code path (${sig.stackFiles.slice(0, 2).join(' → ')})`, ref: c.sha, supports: true });
-      else ev({ kind: 'diff', summary: `None of ${c.files.join(', ')} is on the failing code path`, ref: c.sha, supports: false });
-      const codeFiles = c.files.filter((f) => SOURCE_FILE.test(f) && !/\.md$/.test(f));
-      if (!codeFiles.length) ev({ kind: 'diff', summary: 'Commit changes no executable code', ref: c.sha, supports: false });
+      onPathEvidence(c, ctx, sig).forEach(ev);
       break;
     }
     case 'config_change': {
@@ -599,8 +601,10 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
         if (failed[0].ts < deployedAt) ev({ kind: 'log', summary: `Calls to ${failed[0].upstream!.service} began failing at ${failed[0].ts.slice(11, 19)}, ${secs(failed[0].ts, deployedAt)}s before ${ctx.badDeploy.shortSha} was deployed`, supports: true });
       } else if (up.length) {
         ev({ kind: 'log', summary: `All ${up.length} calls to ${[...new Set(up.map((l) => l.upstream!.service))].join(', ')} in the window succeeded`, supports: false });
+      } else if (/^(TypeError|ReferenceError|RangeError|SyntaxError|AssertionError)$/.test(sig.name) && sig.stackFiles.length) {
+        ev({ kind: 'log', summary: `The errors are programming errors (${sig.name}) thrown from app code (${sig.stackFiles[0]}), and the logs show no failing dependency`, supports: false });
       } else if (/^(TypeError|ReferenceError|RangeError|SyntaxError|AssertionError)$/.test(sig.name)) {
-        ev({ kind: 'log', summary: `The errors are programming errors (${sig.name}) thrown from app code (${sig.stackFiles[0] ?? 'unknown'}), and the logs show no failing dependency`, supports: false });
+        ev({ kind: 'log', summary: `The errors are ${sig.name}s, but the stack trace names no file in this repository and the logs carry no dependency calls, so a dependency failure can be neither confirmed nor ruled out`, supports: false, unknown: true });
       } else if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNRESET|socket hang up|timed? ?out|unavailable|unreachable|\b50[234]\b/i.test(`${sig.code ?? ''} ${sig.message}`)) {
         ev({ kind: 'log', summary: `The error reads like a dependency failure (${sig.code ?? sig.message.slice(0, 60)}), but the logs carry no dependency calls to confirm it`, supports: true });
       } else {
@@ -615,19 +619,80 @@ export function checkHypothesis(h: Hypothesis, ctx: Context, sig: ErrorSignature
   h.status = !known.length ? 'unknown' : forCount > against || (forCount > 0 && against === 0) ? 'supported' : 'eliminated';
 }
 
-function importsFrom(ctx: Context, stackFile: string, changedFile: string): boolean {
-  const src = fileAt(ctx.repo, ctx.badDeploy.sha, stackFile);
-  if (!src) return false;
-  const base = changedFile.replace(/^.*\//, '').replace(/\.(m?js|ts)$/, '');
-  return new RegExp(`from\\s+['"][^'"]*${base}(\\.m?js|\\.ts)?['"]`).test(src);
+/** The failing path as recorded on the signature, recomputed for cases saved before it existed. */
+function stackPathOf(sig: ErrorSignature): Omit<StackPath, 'files'> {
+  return sig.path ?? { frames: sig.stackFiles.length, unmapped: [], ambiguous: [], compiled: [], complete: false };
+}
+
+/**
+ * Is the commit on the failing code path? Supported when it changed a file on the stack, or a file the
+ * stack imports (directly or through other files, within a bound). Ruled out only when the whole path is
+ * known: every app frame mapped to one source file, every import resolved, and every changed file is code
+ * the import graph can see. Anything less is unknown, never evidence against.
+ */
+function onPathEvidence(c: Commit, ctx: Context, sig: ErrorSignature): Evidence[] {
+  const out: Evidence[] = [];
+  const read = (p: string) => fileAt(ctx.repo, ctx.badDeploy.sha, p);
+  const docsOnly = c.files.length > 0 && c.files.every((f) => isDocFile(f) || isTestPath(f));
+  const overlap = c.files.filter((f) => sig.stackFiles.includes(f));
+  if (overlap.length) return [{ kind: 'diff', summary: `Changed ${overlap.join(', ')}, which is in the failing stack trace`, ref: c.sha, supports: true }];
+  const path = stackPathOf(sig);
+  const graph = sig.stackFiles.length ? importReach(read, ctx.tracked, sig.stackFiles, workspaceNames(read, ctx.tracked)) : undefined;
+  const reached = graph ? c.files.filter((f) => graph.reach.has(f)) : [];
+  if (reached.length) {
+    const d = Math.min(...reached.map((f) => graph!.reach.get(f)!));
+    out.push({ kind: 'diff', summary: `Changed ${reached.join(', ')}, which the failing code path imports${d > 1 ? ` (through ${d - 1} other file${d === 2 ? '' : 's'})` : ''} (${sig.stackFiles.slice(0, 2).join(' → ')})`, ref: c.sha, supports: true });
+  } else {
+    const gap = sig.stackFiles.length ? pathGap({ files: sig.stackFiles, ...path }) : pathGap({ files: [], ...path, complete: false });
+    const runtime = c.files.filter((f) => !SOURCE_FILE.test(f) && !isDocFile(f) && !isTestPath(f));
+    if (gap) out.push({ kind: 'diff', summary: `Whether ${c.files.join(', ')} is on the failing code path is unknown: ${gap}`, ref: c.sha, supports: false, unknown: true });
+    else if (graph!.unresolved.length) out.push({ kind: 'diff', summary: `Whether ${c.files.join(', ')} is on the failing code path is unknown: the imports of the failing files could not all be followed (${graph!.unresolved[0]})`, ref: c.sha, supports: false, unknown: true });
+    else if (runtime.length) out.push({ kind: 'diff', summary: `Whether ${runtime.join(', ')} is used on the failing code path is unknown: code can read such files at run time, which imports do not show`, ref: c.sha, supports: false, unknown: true });
+    else out.push({ kind: 'diff', summary: `None of ${c.files.join(', ')} is on the failing code path or imported by it (imports followed ${graph!.depth} level${graph!.depth === 1 ? '' : 's'} from ${sig.stackFiles.slice(0, 2).join(', ')})`, ref: c.sha, supports: false });
+  }
+  if (docsOnly) out.push({ kind: 'diff', summary: `Changes only documentation and tests (${c.files.slice(0, 3).join(', ')})`, ref: c.sha, supports: false });
+  return out;
 }
 
 const score = (h: Hypothesis) => h.evidence.filter((e) => e.supports && !e.unknown).length - h.evidence.filter((e) => !e.supports && !e.unknown).length;
 
 // ---------------------------------------------------------------------------------
 
+/**
+ * Where a repro test goes and how it must load code: the package that holds the failing file (nearest
+ * package.json), its module type, the test folder closest to the failing file, and an existing test there.
+ */
+export function projectLayout(repo: string, sha: string, target: string | undefined, tests: string[]) {
+  const tracked = new Set(git(repo, ['ls-tree', '-r', '--name-only', sha]).split('\n'));
+  let dir = target && target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';
+  let packageJson = 'package.json';
+  for (let d = dir; ; d = d.includes('/') ? d.slice(0, d.lastIndexOf('/')) : '') {
+    if (tracked.has(d ? `${d}/package.json` : 'package.json')) { packageJson = d ? `${d}/package.json` : 'package.json'; break; }
+    if (!d) break;
+  }
+  const pkgDir = packageJson.includes('/') ? packageJson.slice(0, packageJson.lastIndexOf('/')) : '';
+  let type: unknown;
+  try { type = JSON.parse(fileAt(repo, sha, packageJson) ?? '{}').type; } catch {}
+  const esm = type === 'module' || Boolean(target && /\.mjs$/.test(target));
+  const inPkg = tests.filter((x) => /\.(test|spec)\.[cm]?js$/.test(x) && (!pkgDir || x.startsWith(pkgDir + '/')));
+  // The existing test that shares the longest folder prefix with the failing file.
+  const common = (a: string, b: string) => { const x = a.split('/'), y = b.split('/'); let i = 0; while (i < x.length - 1 && i < y.length - 1 && x[i] === y[i]) i++; return i; };
+  const example = target ? [...inPkg].sort((a, b) => common(b, target) - common(a, target))[0] : inPkg[0];
+  const testDir = example ? example.slice(0, example.lastIndexOf('/')) || '.' : `${pkgDir ? pkgDir + '/' : ''}test`;
+  let importExample: string | undefined;
+  if (target) {
+    let rel = posix.relative(testDir, target);
+    if (!rel.startsWith('.')) rel = `./${rel}`;
+    importExample = esm ? `import { ... } from '${rel}'` : `const { ... } = require('${rel}')`;
+  }
+  const moduleHint = esm
+    ? `This package is ES modules ("type": "module" in ${packageJson}): use import, not require.`
+    : `This package is CommonJS (no "type": "module" in ${packageJson}): use require(), not import.`;
+  return { packageJson, testDir, esm, example, importExample, moduleHint };
+}
+
 function existingTests(repo: string, sha: string): string[] {
-  return git(repo, ['ls-tree', '-r', '--name-only', sha]).split('\n').filter((f) => /(^|\/)(test|tests|__tests__)\/|\.test\.(m?js|ts)$/.test(f));
+  return git(repo, ['ls-tree', '-r', '--name-only', sha]).split('\n').filter((f) => !f.includes('node_modules/') && /(^|\/)(test|tests|__tests__|spec|specs)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(f));
 }
 
 function sourceContext(repo: string, sha: string, files: string[], limit = 14_000): string {
@@ -647,13 +712,14 @@ interface ReproTarget { bad: string; good: string; commits: Commit[]; badRole: R
 async function reproduce(llm: LlmClient, sandbox: Sandbox, repo: string, t: ReproTarget, sig: ErrorSignature, production: ProductionError, emit: Emit, record: (r: TestRun) => TestRun, maxAttempts: number, hedgeMs: number): Promise<{ test?: NonNullable<Report['reproTest']>; note: string }> {
   const bad7 = t.bad.slice(0, 7), good7 = t.good.slice(0, 7);
   const tests = existingTests(repo, t.bad);
-  const testDir = tests[0]?.includes('/') ? tests[0].slice(0, tests[0].lastIndexOf('/')) : 'test';
+  const layout = projectLayout(repo, t.bad, sig.stackFiles[0] ?? t.commits.flatMap((c) => c.files).find((f) => isProductionSource(f)), tests);
+  const testDir = layout.testDir;
   const path = `${testDir}/culprit-repro.test.js`;
-  const styleExample = tests.filter((x) => /\.test\./.test(x)).slice(0, 2);
+  const styleExample = layout.example ? [layout.example] : tests.filter((x) => /\.test\./.test(x)).slice(0, 2);
   const changed = t.commits.flatMap((c) => c.files.filter((f) => SOURCE_FILE.test(f)));
   // Relevance is judged against the production stack only: counting files the suspect changed would be circular.
   const pathFiles = sig.stackFiles;
-  const context = sourceContext(repo, t.bad, [...sig.stackFiles, ...changed, 'package.json']);
+  const context = sourceContext(repo, t.bad, [...sig.stackFiles, ...changed, layout.packageJson]);
   const examples = sourceContext(repo, t.bad, [...tests.filter((x) => !/\.test\./.test(x)), ...styleExample], 5000);
   const budget = Math.floor(9000 / t.commits.length);
   const diffs = t.commits.map((c) => `Commit ${c.shortSha}: ${c.subject}\n${c.body}\n${c.diff.slice(0, budget)}`).join('\n\n');
@@ -713,7 +779,7 @@ Source at ${bad7}:${context}
 
 Existing tests, for style and helpers:${examples}
 
-Write ONE test file at ${path} using node:test and node:assert/strict (ES modules, imports relative to ${testDir}/, e.g. '../src/...').
+Write ONE test file at ${path} using node:test and node:assert/strict. ${layout.moduleHint} Import the code under test with paths relative to ${testDir}/${layout.importExample ? `, e.g. ${layout.importExample}` : ''}.
 Requirements:
 - It must FAIL on commit ${bad7} for the same reason production fails, and PASS on ${good7}.
 - Exercise the real code path that failed in production. Do not stub or mock the component that raised the error.
@@ -737,6 +803,13 @@ interface FixResult { fix?: NonNullable<Report['fix']>; note: string }
  * test and the full suite, then re-verifies the exact exported patch on a clean checkout of the
  * failing deploy next to a baseline suite run, and records the resulting git tree.
  */
+/** Why the suite cannot judge a fix (it passes no test on the unpatched deploy), or null. */
+function suiteUnusable(baseline: TestRun, head7: string): string | null {
+  if (baseline.passed || passedTests(baseline.output).length > 0) return null;
+  const why = isBrokenTest(baseline) ?? baseline.output.split('\n').map((l) => l.replace(/^#\s*/, '').trim()).find((l) => /error/i.test(l))?.slice(0, 140) ?? 'it reports no passing test';
+  return `The full suite (${(baseline.command ?? []).join(' ') || 'the test command'}) passes no test on ${head7} even without a fix (${why}), so no fix can be verified with it. Check the test command; it runs in a clean checkout of the repository.`;
+}
+
 async function proposeFix(llm: LlmClient, sandbox: Sandbox, repo: string, headSha: string, suspect: Commit, repro: NonNullable<Report['reproTest']>, sig: ErrorSignature, emit: Emit, record: (r: TestRun) => TestRun, maxAttempts: number, hedgeMs: number): Promise<FixResult> {
   const head7 = headSha.slice(0, 7);
   const allow = fixAllowlist(suspect.files, sig.stackFiles).filter((p) => fileAt(repo, headSha, p) !== null);
@@ -819,7 +892,12 @@ replacement lines
       feedback = `\nYour previous fix did not pass.${!reproRun.passed ? `\nRepro test output:\n${summarizeRun(reproRun, 1500)}` : ''}${!suiteRun.passed ? `\nExisting suite output:\n${summarizeRun(suiteRun, 1500)}` : ''}`;
       return null;
     }, hedgeMs).catch(() => null);
-    if (!result) continue;
+    if (!result) {
+      // A suite that passes nothing even without a fix can never verify one: say so instead of blaming the candidates.
+      const unusableSuite = suiteUnusable(await baseline, head7);
+      if (unusableSuite) return { note: unusableSuite };
+      continue;
+    }
 
     // Independent check: the exported patch alone, plus the repro test, on a fresh checkout.
     const clean = sandbox.checkout(headSha, `clean${attempt}`);
@@ -839,7 +917,9 @@ replacement lines
     return { fix: { ...result, treeHash }, note: '' };
   }
   await baseline;
-  const plural = (n: number, w: string) => `${n} ${n === 1 ? w : w.endsWith('y') ? `${w.slice(0, -1)}ies` : `${w}s`}`;
+  const unusableSuite = suiteUnusable(await baseline, head7);
+  if (unusableSuite) return { note: unusableSuite };
+  const plural = (n: number, w: string) => `${n} ${n === 1 ? w : w.endsWith('y') ? `${w.slice(0, -1)}ies` : /(x|s|ch|sh)$/.test(w) ? `${w}es` : `${w}s`}`;
   if (!ran && !rejected && !unusable && modelError) return { note: `The model was unavailable while writing a fix (${modelError}); no candidate fix was tested.` };
   if (!ran) {
     const why = [

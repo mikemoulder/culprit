@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { relative, isAbsolute } from 'node:path';
+import { mapStack } from './codepath.js';
 import type { Alert, Commit, Deploy, ErrorSignature, LogEvent } from './types.js';
 
 const readJsonl = <T>(path: string): T[] =>
@@ -40,29 +40,23 @@ export function parentOf(repo: string, sha: string): string | null {
   try { return git(repo, ['rev-parse', `${sha}^`]); } catch { return null; }
 }
 
-/** Repo-relative files from a stack trace, innermost first, excluding node internals. */
-export function stackFiles(stack: string | undefined, repo: string): string[] {
-  if (!stack) return [];
-  const out: string[] = [];
-  for (const m of stack.matchAll(/\(?(?:file:\/\/)?(\/[^\s():]+\.(?:m?js|ts)):\d+:\d+\)?/g)) {
-    const abs = m[1];
-    if (!isAbsolute(abs)) continue;
-    // Production paths may differ from the repo path; match on the repo-relative tail.
-    const rel = abs.includes('/src/') ? abs.slice(abs.lastIndexOf('/src/') + 1) : relative(repo, abs);
-    if (!rel.startsWith('..') && !out.includes(rel)) out.push(rel);
-  }
-  return out;
+/** Tracked files on a stack trace, innermost first (see mapStack: matched by path suffix against `tracked`). */
+export function stackFiles(stack: string | undefined, tracked: string[]): string[] {
+  return mapStack(stack, tracked).files;
 }
 
-export function groupErrors(logs: LogEvent[], repo: string): ErrorSignature[] {
+/** Group server errors; `tracked` is the list of files at the failing release, for mapping stack frames. */
+export function groupErrors(logs: LogEvent[], tracked: string[]): ErrorSignature[] {
   const groups = new Map<string, ErrorSignature>();
   for (const e of logs) {
     if (!e.error || (e.status ?? 500) < 500) continue;
-    const files = stackFiles(e.error.stack, repo);
+    const mapped = mapStack(e.error.stack, tracked);
+    const files = mapped.files;
     const key = `${e.error.name}:${e.error.code ?? ''}:${files[0] ?? '?'}`;
     let g = groups.get(key);
     if (!g) {
-      g = { key, name: e.error.name, code: e.error.code, message: e.error.message, sampleStack: e.error.stack ?? '', count: 0, firstSeen: e.ts, lastSeen: e.ts, releases: {}, routes: {}, stackFiles: files };
+      const { files: _f, ...path } = mapped;
+      g = { key, name: e.error.name, code: e.error.code, message: e.error.message, sampleStack: e.error.stack ?? '', count: 0, firstSeen: e.ts, lastSeen: e.ts, releases: {}, routes: {}, stackFiles: files, path };
       groups.set(key, g);
     }
     g.count++;

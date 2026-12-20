@@ -73,7 +73,7 @@ export function messageCore(m: string): string {
 /** Repo-relative files a test imports with relative specifiers. */
 export function importedFiles(testPath: string, code: string): string[] {
   const dir = posix.dirname(testPath);
-  const specs = [...code.matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"](\.{1,2}\/[^'"]+)['"]/g)].map((m) => m[1]);
+  const specs = [...code.matchAll(/(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g)].map((m) => m[1]);
   return [...new Set(specs.map((s) => posix.normalize(posix.join(dir, s))))];
 }
 
@@ -91,7 +91,9 @@ export function failureRelevance(run: TestRun, prod: ProductionError, test: { pa
   if (!fails.length) return { kind: null, detail: 'the run failed without a failing test case' };
   const core = messageCore(prod.message);
   const sameError = (f: Failure) => f.name === prod.name && ((prod.code && f.code === prod.code) || (f.message !== undefined && messageCore(f.message) === core));
-  const hits = importedFiles(test.path, test.code).filter((f) => pathFiles.includes(f));
+  // A specifier may leave out the extension or name a folder's index file.
+  const bare = (f: string) => f.replace(/\.[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
+  const hits = importedFiles(test.path, test.code).filter((f) => pathFiles.some((p) => p === f || bare(p) === bare(f)));
   const verdicts = fails.map((f): Relevance => {
     if (sameError(f)) return { kind: 'same_error', detail: `"${f.test}" fails with ${prod.name}${prod.code ? ` (${prod.code})` : ''}, the production error` };
     if (f.name === 'AssertionError' && hits.length) return { kind: 'same_path', detail: `"${f.test}" fails an assertion while calling ${hits.join(', ')}, which is on the failing path` };
